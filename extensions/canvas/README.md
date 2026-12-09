@@ -162,6 +162,13 @@ in a slot placed after the eraser, and placed again when Excalidraw rebuilds its
 nodes (`vite.config.ts`, `noLinkIconOnNodes`) and fails when `renderLinkIcon` changes shape after an
 Excalidraw upgrade.
 
+Excalidraw chooses its mobile interface from the size of its container only. « Tablet interface », in
+the group « This browser » of the ☰ menu (a setting of the browser), imposes it whatever the size:
+the build patches Excalidraw's `isMobileBreakpoint` behind a flag the board sets, and makes a
+`resize` of the window compute the container's breakpoint again, so that the interface switches
+without a reload (`patches/tabletInterface.ts`, ADR-0012). The build fails when either point changes
+shape after an Excalidraw upgrade.
+
 `build.rs` embeds the built screen: `canvas.js` (React and `@pdo/extension-ui` come from PDO's
 import map), its chunks loaded on demand (`chunks/`) and Excalidraw's fonts (`fonts/`). Two sources,
 the first that applies wins:

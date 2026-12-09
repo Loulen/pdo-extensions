@@ -2,15 +2,15 @@
 // 1QGsy5qV): the settings of this browser (browserSettings.ts), each a row
 // with its icon, its label and a switch at the right. A click on the row or
 // on the switch toggles it and leaves the menu open. Shown in view mode too.
-// CAN-15 brings « Latency measures »; « Tablet interface » and « Low-latency
-// ink » join the group with their tickets.
+// « Tablet interface » (CAN-18) imposes the Interface tablette;
+// « Latency measures » (CAN-15) shows the pill of the Mesures de latence.
 //
 // Excalidraw's menu parts are handed in by the board (`MainMenu.Group`,
 // `MainMenu.ItemCustom`): this module, and its tests, never load Excalidraw.
 // An item of its own (`MainMenu.Item`) is a button, which cannot hold the
 // switch (a button too).
 import type { ComponentType, HTMLAttributes, MouseEvent, ReactNode } from "react";
-import { Gauge } from "lucide-react";
+import { Gauge, Tablet } from "lucide-react";
 import { Switch } from "@pdo/extension-ui";
 import { useBrowserSetting, writeSetting } from "./browserSettings";
 
@@ -63,9 +63,17 @@ export function SettingItem({
 }
 
 export default function BrowserSettingsItems({ Group, Item }: MenuParts) {
+  const tablet = useBrowserSetting("tabletInterface") === true;
   const measures = useBrowserSetting("latencyMeasures") === true;
   return (
     <Group title="This browser">
+      <SettingItem
+        Item={Item}
+        icon={Tablet}
+        label="Tablet interface"
+        checked={tablet}
+        onChange={(on) => writeSetting("tabletInterface", on)}
+      />
       <SettingItem
         Item={Item}
         icon={Gauge}

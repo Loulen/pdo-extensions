@@ -1,6 +1,6 @@
-// The group « This browser » of the ☰ menu (CAN-15): « Latency measures », a
-// switch, toggled by a click on the row or on the switch, kept for this
-// browser.
+// The group « This browser » of the ☰ menu (CAN-15, CAN-18): « Tablet
+// interface » and « Latency measures », each a switch, toggled by a click on
+// the row or on the switch, kept for this browser.
 import type { HTMLAttributes, ReactNode } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
@@ -23,10 +23,22 @@ function Item({ children, ...rest }: { children: ReactNode } & HTMLAttributes<HT
 afterEach(() => localStorage.clear());
 
 describe("the group « This browser »", () => {
-  it("holds « Latency measures », off until this browser turns it on", () => {
+  it("holds « Tablet interface » then « Latency measures », off until this browser turns them on", () => {
     render(<BrowserSettingsItems Group={Group} Item={Item} />);
-    expect(screen.getByTestId("group")).toHaveTextContent(/^This browserLatency measures$/);
+    expect(screen.getByTestId("group")).toHaveTextContent(/^This browserTablet interfaceLatency measures$/);
+    expect(screen.getByRole("switch", { name: "Tablet interface" })).toHaveAttribute("aria-checked", "false");
     expect(screen.getByRole("switch", { name: "Latency measures" })).toHaveAttribute("aria-checked", "false");
+  });
+
+  it("toggles « Tablet interface » on a click of its row or its switch, for this browser only", () => {
+    render(<BrowserSettingsItems Group={Group} Item={Item} />);
+    fireEvent.click(screen.getByText("Tablet interface"));
+    expect(screen.getByRole("switch", { name: "Tablet interface" })).toHaveAttribute("aria-checked", "true");
+    expect(readSetting("tabletInterface")).toBe(true);
+    expect(readSetting("latencyMeasures")).toBeNull();
+    fireEvent.click(screen.getByRole("switch", { name: "Tablet interface" }));
+    expect(readSetting("tabletInterface")).toBe(false);
+    expect(screen.getByRole("switch", { name: "Tablet interface" })).toHaveAttribute("aria-checked", "false");
   });
 
   it("toggles it on a click of the row, and keeps it for this browser", () => {
@@ -34,7 +46,7 @@ describe("the group « This browser »", () => {
     fireEvent.click(screen.getByText("Latency measures"));
     expect(screen.getByRole("switch", { name: "Latency measures" })).toHaveAttribute("aria-checked", "true");
     expect(readSetting("latencyMeasures")).toBe(true);
-    fireEvent.click(screen.getByTestId("browser-setting"));
+    fireEvent.click(screen.getAllByTestId("browser-setting")[1]);
     expect(readSetting("latencyMeasures")).toBe(false);
   });
 
@@ -45,9 +57,11 @@ describe("the group « This browser »", () => {
     expect(screen.getByRole("switch", { name: "Latency measures" })).toHaveAttribute("aria-checked", "true");
   });
 
-  it("reads the choice already made, at its first render", () => {
+  it("reads the choices already made, at its first render", () => {
     localStorage.setItem("pdo.canvas.latencyMeasures", "true");
+    localStorage.setItem("pdo.canvas.tabletInterface", "true");
     render(<BrowserSettingsItems Group={Group} Item={Item} />);
     expect(screen.getByRole("switch", { name: "Latency measures" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("switch", { name: "Tablet interface" })).toHaveAttribute("aria-checked", "true");
   });
 });

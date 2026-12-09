@@ -42,6 +42,8 @@
 // menu (BrowserSettingsItems.tsx). « Latency measures » (CAN-15) measures each
 // Trait en cours (latencyProbe.ts) and shows the pill of its Mesures de
 // latence (LatencyPill.tsx).
+// « Tablet interface » (CAN-18) imposes Excalidraw's mobile interface, the
+// Interface tablette, whatever the size of the screen (tabletInterface.ts).
 // Loaded in its own chunk: the page and its tests never load Excalidraw.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
@@ -87,6 +89,7 @@ import { useBrowserSetting } from "./browserSettings";
 import BrowserSettingsItems from "./BrowserSettingsItems";
 import LatencyPanel from "./LatencyPill";
 import { startLatencyProbe, type LatencyProbe } from "./latencyProbe";
+import { useTabletInterface } from "./tabletInterface";
 
 /** A node's Element as the board last saw it (Excalidraw's JSON). */
 type SeenElement = { id: string; type: string; link?: string | null; isDeleted: boolean };
@@ -174,6 +177,8 @@ export default function Board({
   const measuring = useBrowserSetting("latencyMeasures") === true;
   /** What measures the strokes while « Latency measures » is on; it hears what the board does meanwhile. */
   const probe = useRef<LatencyProbe | null>(null);
+  // « Tablet interface », chosen in this browser: Excalidraw's mobile interface, whatever the size.
+  useTabletInterface(useBrowserSetting("tabletInterface") === true);
 
   /** A node as the daemon now says it is: replaces the one held. */
   const keepNode = useCallback((node: CanvasNode) => {
