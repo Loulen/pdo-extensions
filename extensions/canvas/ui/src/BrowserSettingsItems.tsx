@@ -1,18 +1,20 @@
 // The group « This browser » of Excalidraw's ☰ menu (CAN-14, design of node
 // 1QGsy5qV): the settings of this browser (browserSettings.ts), each a row
 // with its icon, its label and a switch at the right. A click on the row or
-// on the switch toggles it and leaves the menu open. Shown in view mode too.
-// CAN-15 brings « Latency measures »; « Tablet interface » and « Low-latency
-// ink » join the group with their tickets.
+// on the switch toggles it and leaves the menu open. Shown in view mode too,
+// but for « Low-latency ink » (nothing to draw there).
+// CAN-15 brings « Latency measures », CAN-17 « Low-latency ink » (on by
+// default once a pen drew here, « auto » until this browser chooses);
+// « Tablet interface » joins the group with its ticket.
 //
 // Excalidraw's menu parts are handed in by the board (`MainMenu.Group`,
 // `MainMenu.ItemCustom`): this module, and its tests, never load Excalidraw.
 // An item of its own (`MainMenu.Item`) is a button, which cannot hold the
 // switch (a button too).
 import type { ComponentType, HTMLAttributes, MouseEvent, ReactNode } from "react";
-import { Gauge } from "lucide-react";
+import { Gauge, PenLine } from "lucide-react";
 import { Switch } from "@pdo/extension-ui";
-import { useBrowserSetting, writeSetting } from "./browserSettings";
+import { useBrowserSetting, useLowLatencyInk, writeSetting } from "./browserSettings";
 
 export interface MenuParts {
   Group: ComponentType<{ title: string; children: ReactNode }>;
@@ -62,10 +64,21 @@ export function SettingItem({
   );
 }
 
-export default function BrowserSettingsItems({ Group, Item }: MenuParts) {
+export default function BrowserSettingsItems({ Group, Item, readOnly = false }: MenuParts & { readOnly?: boolean }) {
   const measures = useBrowserSetting("latencyMeasures") === true;
+  const ink = useLowLatencyInk();
   return (
     <Group title="This browser">
+      {!readOnly && (
+        <SettingItem
+          Item={Item}
+          icon={PenLine}
+          label="Low-latency ink"
+          mention={ink.auto ? "auto" : undefined}
+          checked={ink.on}
+          onChange={(on) => writeSetting("lowLatencyInk", on)}
+        />
+      )}
       <SettingItem
         Item={Item}
         icon={Gauge}

@@ -41,7 +41,11 @@
 // The settings of this browser (CAN-14): the group « This browser » of the ☰
 // menu (BrowserSettingsItems.tsx). « Latency measures » (CAN-15) measures each
 // Trait en cours (latencyProbe.ts) and shows the pill of its Mesures de
-// latence (LatencyPill.tsx).
+// latence (LatencyPill.tsx). The ink (CAN-17): two patches of Excalidraw at
+// the build (vite.config.ts, ADR-0012) ask the hook the board puts on
+// `window` (inkHook.ts): every sample of the pen goes into the stroke, and
+// « Low-latency ink », on once a pen drew in this browser, draws the stroke in
+// progress in a desynchronized canvas.
 // Loaded in its own chunk: the page and its tests never load Excalidraw.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
@@ -83,10 +87,11 @@ import SendMenuItem, { useContextMenuSlot } from "./SendMenuItem";
 import SendToNode, { type Selection } from "./SendToNode";
 import { canSend, isSendShortcut, onNodeFocus, requestNodeFocus, selectionToSend, takeNodeFocus } from "./send";
 import type { SendTarget } from "./api";
-import { useBrowserSetting } from "./browserSettings";
+import { detectPen, readSetting, useBrowserSetting, useLowLatencyInk } from "./browserSettings";
 import BrowserSettingsItems from "./BrowserSettingsItems";
 import LatencyPanel from "./LatencyPill";
 import { startLatencyProbe, type LatencyProbe } from "./latencyProbe";
+import { installInk } from "./inkHook";
 
 /** A node's Element as the board last saw it (Excalidraw's JSON). */
 type SeenElement = { id: string; type: string; link?: string | null; isDeleted: boolean };
@@ -174,6 +179,9 @@ export default function Board({
   const measuring = useBrowserSetting("latencyMeasures") === true;
   /** What measures the strokes while « Latency measures » is on; it hears what the board does meanwhile. */
   const probe = useRef<LatencyProbe | null>(null);
+  /** « Low-latency ink » as it applies: read by the patched Excalidraw at each stroke. */
+  const lowLatencyInk = useRef(false);
+  lowLatencyInk.current = useLowLatencyInk().on;
 
   /** A node as the daemon now says it is: replaces the one held. */
   const keepNode = useCallback((node: CanvasNode) => {
@@ -853,8 +861,7 @@ export default function Board({
       },
       context: () => ({
         ui: root.querySelector(".excalidraw.excalidraw--mobile") ? "tablet" : "desktop",
-        // The Encre basse latence comes with CAN-17.
-        ink: "default",
+        ink: lowLatencyInk.current ? "low-latency" : "default",
         width: window.innerWidth,
         height: window.innerHeight,
         ratio: window.devicePixelRatio || 1,
@@ -866,6 +873,25 @@ export default function Board({
       if (probe.current === current) probe.current = null;
     };
   }, [measuring, root]);
+
+  // The ink of who may draw (CAN-17): every sample of the stroke, and the
+  // low-latency canvas when « Low-latency ink » applies. A pen pressed here
+  // turns it on by default (« auto ») from this very stroke: the press is
+  // heard before Excalidraw's, which creates the stroke's canvas.
+  useEffect(() => {
+    if (readOnly || !root) return;
+    const remove = installInk(window, { desynchronized: () => lowLatencyInk.current });
+    const onDown = (e: PointerEvent) => {
+      if (e.pointerType !== "pen") return;
+      detectPen();
+      lowLatencyInk.current = readSetting("lowLatencyInk") ?? true;
+    };
+    root.addEventListener("pointerdown", onDown, true);
+    return () => {
+      remove();
+      root.removeEventListener("pointerdown", onDown, true);
+    };
+  }, [readOnly, root]);
 
   // Whether Excalidraw is still there: once gone, its scene is empty.
   const mounted = useRef(true);
@@ -1187,7 +1213,7 @@ export default function Board({
           <MainMenu.DefaultItems.Help />
           {!readOnly && <MainMenu.DefaultItems.ClearCanvas />}
           <MainMenu.Separator />
-          <BrowserSettingsItems Group={MainMenu.Group} Item={MainMenu.ItemCustom} />
+          <BrowserSettingsItems Group={MainMenu.Group} Item={MainMenu.ItemCustom} readOnly={readOnly} />
           {!readOnly && <MainMenu.Separator />}
           {!readOnly && <MainMenu.DefaultItems.ChangeCanvasBackground />}
         </MainMenu>

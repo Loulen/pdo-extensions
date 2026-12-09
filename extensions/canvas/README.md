@@ -162,6 +162,14 @@ in a slot placed after the eraser, and placed again when Excalidraw rebuilds its
 nodes (`vite.config.ts`, `noLinkIconOnNodes`) and fails when `renderLinkIcon` changes shape after an
 Excalidraw upgrade.
 
+Two more patches serve the pen (ADR-0012), each asking a hook the board puts on `window`
+(`src/inkHook.ts`): `coalescedSamples` appends to a freehand stroke every sample the browser
+grouped (`getCoalescedEvents`, with its pressure), where Excalidraw keeps one point per frame;
+`desynchronizedInk` gives the canvas of the stroke in progress a `desynchronized` 2D context when
+« Low-latency ink » applies (☰ › This browser; on by default once a pen drew in the browser,
+marked « auto » until the browser chooses). The build fails when either pattern is gone
+(`src/excalidrawPatches.test.ts` checks them against the installed Excalidraw).
+
 `build.rs` embeds the built screen: `canvas.js` (React and `@pdo/extension-ui` come from PDO's
 import map), its chunks loaded on demand (`chunks/`) and Excalidraw's fonts (`fonts/`). Two sources,
 the first that applies wins:
@@ -187,6 +195,9 @@ pnpm run bench --url http://127.0.0.1:5172                 # the PDO's own scree
 pnpm run bench --url http://127.0.0.1:5172 --ui dist       # this build of the screen (`pnpm run build`)
 pnpm run bench --url http://127.0.0.1:5172 --with tabletInterface,lowLatencyInk
 ```
+
+The run « default » has the settings of the browser all off (« Low-latency ink » would turn itself
+on at the first pen stroke); each `--with` adds a run with one of them on.
 
 Options: `--token`, `--elements`, `--strokes`, `--passes` (2 by default: the spread between them is
 printed), `--rate`, `--no-editor`, `--chrome <path>`, `--headed`, `--keep` (the Canvas is moved to

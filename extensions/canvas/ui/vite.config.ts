@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import { INK_HOOK } from "./src/inkHook.ts";
 
 const shim = (file: string) => fileURLToPath(new URL(`./src/shims/${file}`, import.meta.url));
 
@@ -97,6 +98,83 @@ function noLinkIconOnNodes(): Plugin {
   };
 }
 
+/** The hook the board puts on `window` for the ink patches (src/inkHook.ts). */
+const INK = `globalThis.${INK_HOOK}`;
+
+/**
+ * An Excalidraw patch (ADR-0012): `apply` rewrites the code of a module of
+ * Excalidraw where it finds its pattern (`null` elsewhere), and the build
+ * fails if no module had it, saying what would be lost.
+ */
+export interface ExcalidrawPatch {
+  name: string;
+  apply(code: string): string | null;
+  missing: string;
+}
+
+export function patchPlugin(patch: ExcalidrawPatch): Plugin {
+  let patched = false;
+  return {
+    name: patch.name,
+    apply: "build",
+    transform(code, id) {
+      if (!id.includes("@excalidraw/excalidraw")) return null;
+      const next = patch.apply(code);
+      if (next === null) return null;
+      patched = true;
+      return { code: next, map: null };
+    },
+    buildEnd(error) {
+      if (!error && !patched) throw new Error(patch.missing);
+    },
+  };
+}
+
+/**
+ * Points regroupés (CAN-17): on a move of the freehand tool, every sample
+ * the browser grouped since the last move handled, with its pressure, is
+ * appended in one mutation (`coalesced` of the hook), instead of one point.
+ * Without the hook, or when it answers `undefined`, Excalidraw's own code.
+ */
+export const coalescedSamples: ExcalidrawPatch = {
+  name: "canvas-coalesced-samples",
+  // `if(p.type==="freedraw"){let u=p.points,h=n.x-p.x,f=n.y-p.y,b=…;if(!(…)){let T=p.simulatePressure?p.pressures:[...p.pressures,r.pressure];P(p,{points:[...u,z(h,f)],pressures:T},!1),this.setState({newElement:p})}}`
+  apply(code) {
+    const pattern =
+      /if\(([\w$]+)\.type==="freedraw"\)\{(let ([\w$]+)=\1\.points,([\w$]+)=([\w$]+)\.x-\1\.x,([\w$]+)=\5\.y-\1\.y,([\w$]+)=\3\.length>0&&\3\[\3\.length-1\];if\(!\(\7&&\7\[0\]===\4&&\7\[1\]===\6\)\)\{let ([\w$]+)=\1\.simulatePressure\?\1\.pressures:\[\.\.\.\1\.pressures,([\w$]+)\.pressure\];([\w$]+)\(\1,\{points:\[\.\.\.\3,[\w$]+\(\4,\6\)\],pressures:\8\},!1\),this\.setState\(\{newElement:\1\}\)\})\}/;
+    const match = pattern.exec(code);
+    if (!match) return null;
+    const [, element, original, , , at, , , , event, mutate] = match;
+    return code.replace(
+      pattern,
+      () =>
+        `if(${element}.type==="freedraw"){let pdoInk=${INK}?.coalesced?.(${event},${at},this.state.zoom.value,${element});` +
+        `if(pdoInk!==void 0){pdoInk&&(${mutate}(${element},pdoInk,!1),this.setState({newElement:${element}}))}else{${original}}}`,
+    );
+  },
+  missing: "Excalidraw's freehand move was not found: a stroke would keep one sample per move (CAN-17)",
+};
+
+/**
+ * Encre basse latence (CAN-17): the canvas that draws the stroke in
+ * progress (Excalidraw's `_renderNewElementScene`) takes a `desynchronized`
+ * 2D context, before Excalidraw asks it the default one, when the hook says
+ * so. Excalidraw creates that canvas for each stroke.
+ */
+export const desynchronizedInk: ExcalidrawPatch = {
+  name: "canvas-desynchronized-ink",
+  // `=({canvas:e,rc:o,newElement:t,elementsMap:r,allElementsMap:n,scale:i,appState:a,renderConfig:l})=>{if(e){`
+  apply(code) {
+    const pattern =
+      /(=\(\{canvas:([\w$]+),rc:[\w$]+,newElement:[\w$]+,elementsMap:[\w$]+,allElementsMap:[\w$]+,scale:[\w$]+,appState:[\w$]+,renderConfig:[\w$]+\}\)=>\{if\(\2\)\{)/;
+    const match = pattern.exec(code);
+    if (!match) return null;
+    const canvas = match[2];
+    return code.replace(pattern, (whole) => `${whole}${INK}?.desynchronized&&${canvas}.getContext("2d",{desynchronized:!0});`);
+  },
+  missing: "Excalidraw's canvas of the stroke in progress was not found: « Low-latency ink » would do nothing (CAN-17)",
+};
+
 /**
  * `react-dom`, through a shim that adds what the core's shared module lacks
  * (`unstable_batchedUpdates`, imported by name by Excalidraw); the shim itself
@@ -116,7 +194,7 @@ function sharedReactDom(): Plugin {
 }
 
 export default defineConfig(({ command }) => ({
-  plugins: [sharedReactDom(), react(), tailwindcss(), excalidrawFonts(), noCdnFallback(), noLinkIconOnNodes()],
+  plugins: [sharedReactDom(), react(), tailwindcss(), excalidrawFonts(), noCdnFallback(), noLinkIconOnNodes(), patchPlugin(coalescedSamples), patchPlugin(desynchronizedInk)],
   resolve: {
     // CommonJS packages that would `require("react")` in the browser.
     alias: [

@@ -17,7 +17,7 @@
 //   --passes <n>         passes per run (default 2: the spread between them is printed)
 //   --rate <hz>          pen samples per second (default 240)
 //   --with <settings>    one more run per setting of this browser turned on, comma-separated:
-//                        tabletInterface, lowLatencyInk
+//                        tabletInterface, lowLatencyInk (the run « default » has them all off)
 //   --no-editor          no second client
 //   --ui <dir>           serve this build of the screen (`dist/`) instead of the PDO's
 //   --chrome <path>      the Chrome to drive (default: the installed Google Chrome)
@@ -373,10 +373,13 @@ function spread(results: Result[], pick: (m: NumberedMeasure) => number | null):
 }
 
 async function main() {
-  const runs: Run[] = [{ name: "default", settings: {} }];
+  // Every setting chosen off but the one a run turns on: « Low-latency ink »
+  // would otherwise turn itself on at the bench's first pen stroke.
+  const off = Object.fromEntries(SETTINGS.map((name) => [name, false]));
+  const runs: Run[] = [{ name: "default", settings: off }];
   for (const name of options.with.split(",").map((s) => s.trim()).filter(Boolean)) {
     if (!SETTINGS.includes(name as BrowserSetting)) throw new Error(`--with: no setting "${name}" (${SETTINGS.join(", ")})`);
-    runs.push({ name, settings: { [name]: true } });
+    runs.push({ name, settings: { ...off, [name]: true } });
   }
   const canvas = await seed();
   const browser = await chromium.launch({

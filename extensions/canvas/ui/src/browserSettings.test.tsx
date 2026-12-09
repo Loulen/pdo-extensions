@@ -2,7 +2,17 @@
 // setting, read before the board mounts, applied at once, never sent.
 import { act, render, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { readSetting, settingKey, useBrowserSetting, writeSetting } from "./browserSettings";
+import {
+  detectPen,
+  lowLatencyInk,
+  PEN_KEY,
+  penDetected,
+  readSetting,
+  settingKey,
+  useBrowserSetting,
+  useLowLatencyInk,
+  writeSetting,
+} from "./browserSettings";
 
 afterEach(() => localStorage.clear());
 
@@ -55,5 +65,30 @@ describe("a setting of this browser", () => {
     writeSetting("latencyMeasures", true);
     const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i));
     expect(keys.sort()).toEqual(["pdo.canvas.latencyMeasures", "pdo.canvas.lowLatencyInk", "pdo.canvas.tabletInterface"]);
+  });
+});
+
+describe("« Low-latency ink » as it applies", () => {
+  it("follows the pen until this browser chooses, then the choice", () => {
+    expect(lowLatencyInk(null, false)).toEqual({ on: false, auto: false });
+    expect(lowLatencyInk(null, true)).toEqual({ on: true, auto: true });
+    expect(lowLatencyInk(false, true)).toEqual({ on: false, auto: false });
+    expect(lowLatencyInk(true, false)).toEqual({ on: true, auto: false });
+  });
+
+  it("remembers a pen once seen, in this browser", () => {
+    expect(penDetected()).toBe(false);
+    detectPen();
+    expect(penDetected()).toBe(true);
+    expect(localStorage.getItem(PEN_KEY)).toBe("true");
+  });
+
+  it("applies the pen detected at once", () => {
+    const { result } = renderHook(() => useLowLatencyInk());
+    expect(result.current).toEqual({ on: false, auto: false });
+    act(() => detectPen());
+    expect(result.current).toEqual({ on: true, auto: true });
+    act(() => writeSetting("lowLatencyInk", false));
+    expect(result.current).toEqual({ on: false, auto: false });
   });
 });
