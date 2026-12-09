@@ -157,23 +157,60 @@ export const coalescedSamples: ExcalidrawPatch = {
 };
 
 /**
- * Encre basse latence (CAN-17): the canvas that draws the stroke in
- * progress (Excalidraw's `_renderNewElementScene`) takes a `desynchronized`
- * 2D context, before Excalidraw asks it the default one, when the hook says
- * so. Excalidraw creates that canvas for each stroke.
+ * The canvas of the Trait en cours (CAN-17, CAN-14 follow-up), drawn by
+ * Excalidraw's `_renderNewElementScene` on each render while a stroke is
+ * under way. Rewritten so that:
+ * - it takes a `desynchronized` 2D context, before Excalidraw asks it the
+ *   default one, when the hook says so (« Low-latency ink »);
+ * - once cleared it is not cleared again on each render (it stays mounted
+ *   between strokes, `keptStrokeCanvas`);
+ * - its state is restored after each drawing (Excalidraw saves it and never
+ *   restores it: harmless on a canvas thrown away at the lift, a growing
+ *   stack on a kept one);
+ * - each drawing of a stroke is told to the hook (`drawn`): the first one is
+ *   the stroke's first ink (Mesures de latence).
+ * Without the hook: Excalidraw's drawing, the state restored.
  */
 export const desynchronizedInk: ExcalidrawPatch = {
   name: "canvas-desynchronized-ink",
-  // `=({canvas:e,rc:o,newElement:t,elementsMap:r,allElementsMap:n,scale:i,appState:a,renderConfig:l})=>{if(e){`
+  // `=({canvas:e,rc:o,newElement:t,elementsMap:r,allElementsMap:n,scale:i,appState:a,renderConfig:l})=>{if(e){let[s,c]=Cs(e,i),m=Is({canvas:e,scale:i,normalizedWidth:s,normalizedHeight:c});m.save(),m.scale(a.zoom.value,a.zoom.value),t&&t.type!=="selection"?dE(t,r,n,o,m,l,a):m.clearRect(0,0,s,c)}}`
   apply(code) {
     const pattern =
-      /(=\(\{canvas:([\w$]+),rc:[\w$]+,newElement:[\w$]+,elementsMap:[\w$]+,allElementsMap:[\w$]+,scale:[\w$]+,appState:[\w$]+,renderConfig:[\w$]+\}\)=>\{if\(\2\)\{)/;
+      /=\(\{canvas:([\w$]+),rc:([\w$]+),newElement:([\w$]+),elementsMap:([\w$]+),allElementsMap:([\w$]+),scale:([\w$]+),appState:([\w$]+),renderConfig:([\w$]+)\}\)=>\{if\(\1\)\{let\[([\w$]+),([\w$]+)\]=([\w$]+)\(\1,\6\),([\w$]+)=([\w$]+)\(\{canvas:\1,scale:\6,normalizedWidth:\9,normalizedHeight:\10\}\);\12\.save\(\),\12\.scale\(\7\.zoom\.value,\7\.zoom\.value\),\3&&\3\.type!=="selection"\?([\w$]+)\(\3,\4,\5,\2,\12,\8,\7\):\12\.clearRect\(0,0,\9,\10\)\}\}/;
     const match = pattern.exec(code);
     if (!match) return null;
-    const canvas = match[2];
-    return code.replace(pattern, (whole) => `${whole}${INK}?.desynchronized&&${canvas}.getContext("2d",{desynchronized:!0});`);
+    const [, canvas, rc, element, map, all, scale, state, config, width, height, size, context, bootstrap, render] = match;
+    return code.replace(
+      pattern,
+      () =>
+        `=({canvas:${canvas},rc:${rc},newElement:${element},elementsMap:${map},allElementsMap:${all},scale:${scale},appState:${state},renderConfig:${config}})=>{if(${canvas}){` +
+        `let pdoInk=${INK},pdoDraw=!!${element}&&${element}.type!=="selection";if(!pdoDraw&&${canvas}.pdoCleared)return;` +
+        `pdoInk?.desynchronized&&${canvas}.getContext("2d",{desynchronized:!0});` +
+        `let[${width},${height}]=${size}(${canvas},${scale}),${context}=${bootstrap}({canvas:${canvas},scale:${scale},normalizedWidth:${width},normalizedHeight:${height}});` +
+        `${context}.save(),${context}.scale(${state}.zoom.value,${state}.zoom.value),pdoDraw?${render}(${element},${map},${all},${rc},${context},${config},${state}):${context}.clearRect(0,0,${width},${height}),${context}.restore();` +
+        `${canvas}.pdoCleared=!pdoDraw;pdoDraw&&pdoInk?.drawn?.()}}`,
+    );
   },
   missing: "Excalidraw's canvas of the stroke in progress was not found: « Low-latency ink » would do nothing (CAN-17)",
+};
+
+/**
+ * The canvas of the Trait en cours kept between strokes (CAN-14 follow-up):
+ * Excalidraw mounts it when a stroke starts and drops it at the lift, so each
+ * press allocates a canvas the size of the window (at the screen's pixel
+ * ratio) and its context, before the first ink. With the hook it stays
+ * mounted; its `key` (the hook's `canvasKey`) gives a new one when the ink
+ * changes, a context's options being fixed once it is created.
+ */
+export const keptStrokeCanvas: ExcalidrawPatch = {
+  name: "canvas-kept-stroke-canvas",
+  // `this.state.newElement&&Ie(dT,{appState:this.state,scale:window.devicePixelRatio,rc:this.rc,elementsMap:`
+  apply(code) {
+    const pattern = /this\.state\.newElement&&([\w$]+)\(([\w$]+),\{(appState:this\.state,scale:window\.devicePixelRatio,rc:this\.rc,elementsMap:)/;
+    if (!pattern.test(code)) return null;
+    return code.replace(pattern, (_, jsx, component, props) => `(this.state.newElement||${INK})&&${jsx}(${component},{key:${INK}?.canvasKey,${props}`);
+  },
+  missing: "Excalidraw's mount of the canvas of the stroke in progress was not found: each stroke would create its canvas again",
 };
 
 /**
@@ -221,7 +258,7 @@ function sharedReactDom(): Plugin {
 }
 
 export default defineConfig(({ command }) => ({
-  plugins: [sharedReactDom(), react(), tailwindcss(), excalidrawFonts(), noCdnFallback(), noLinkIconOnNodes(), tabletInterface(), patchPlugin(coalescedSamples), patchPlugin(desynchronizedInk)],
+  plugins: [sharedReactDom(), react(), tailwindcss(), excalidrawFonts(), noCdnFallback(), noLinkIconOnNodes(), tabletInterface(), patchPlugin(coalescedSamples), patchPlugin(desynchronizedInk), patchPlugin(keptStrokeCanvas)],
   resolve: {
     // CommonJS packages that would `require("react")` in the browser.
     alias: [

@@ -1,6 +1,6 @@
 // What feeds the Mesures de latence: a stroke of the freehand tool on the
 // board's canvas is measured at its lift, the coalesced samples counted;
-// other gestures measure nothing; a stroke closed goes to the page's history
+// its first ink is its first drawing; other gestures measure nothing; a stroke closed goes to the page's history
 // and out as an event for the bench.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LATENCY_EVENT, record, startLatencyProbe, type ProbeHost } from "./latencyProbe";
@@ -76,6 +76,23 @@ function draw(target: Element = canvas) {
 }
 
 describe("the probe of the strokes", () => {
+  it("takes the first drawing of the stroke under way as its first ink, and none outside a stroke", () => {
+    const measured: StrokeMeasure[] = [];
+    const probe = startLatencyProbe(root, host(), (m) => measured.push(m));
+    const now = vi.spyOn(performance, "now");
+    now.mockReturnValue(5);
+    probe.drawn();
+    canvas.dispatchEvent(pointer("pointerdown", { at: 0 }));
+    now.mockReturnValue(21);
+    probe.drawn();
+    now.mockReturnValue(40);
+    probe.drawn();
+    window.dispatchEvent(pointer("pointerup", { at: 28 }));
+    frame();
+    probe.stop();
+    expect(measured.map((m) => m.firstInk)).toEqual([21]);
+  });
+
   it("measures a freehand stroke at its lift, every coalesced sample counted", () => {
     const measured: StrokeMeasure[] = [];
     const probe = startLatencyProbe(root, host(), (m) => measured.push(m));
@@ -134,7 +151,7 @@ describe("the probe of the strokes", () => {
     const heard: unknown[] = [];
     const listen = (e: Event) => heard.push((e as CustomEvent).detail);
     window.addEventListener(LATENCY_EVENT, listen);
-    record({ pointer: "pen", rate: 240, received: 4, kept: 4, median: 3, p95: 5, longTasks: 0, causes: [], duration: 10, context: CONTEXT });
+    record({ pointer: "pen", rate: 240, received: 4, kept: 4, firstInk: 12, median: 3, p95: 5, longTasks: 0, causes: [], duration: 10, context: CONTEXT });
     window.removeEventListener(LATENCY_EVENT, listen);
     expect(latencyHistory.list()).toHaveLength(1);
     expect(heard).toEqual([expect.objectContaining({ n: 1, received: 4 })]);

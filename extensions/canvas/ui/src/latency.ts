@@ -1,7 +1,8 @@
 // The Mesures de latence of a Trait en cours (CAN-15, glossary of
 // extensions/canvas/CONTEXT.md): taken at its lift, the samples the pointer
 // gave (coalesced ones included) and the points the Element kept, the delay
-// from each sample to the next frame (median, p95), the long tasks that ran
+// from the press to the first ink (the stroke's first drawing, « 1st ink »),
+// the delay from each sample to the next frame (median, p95), the long tasks that ran
 // during the stroke, and what the board was doing then when it knows. One seam
 // for the panel « Latency measures » and the latency bench: both read the
 // numbers this module computes.
@@ -44,6 +45,8 @@ export interface StrokeMeasure {
   received: number;
   /** Points the Element kept. */
   kept: number;
+  /** Delay from the press to the first drawing of the stroke, in ms; `null` when it was never drawn. */
+  firstInk: number | null;
   /** Delay from a sample to the next frame, in ms; `null` when none reached a frame. */
   median: number | null;
   p95: number | null;
@@ -76,6 +79,7 @@ export class LatencyMeasures {
   private readonly handled: number[] = [];
   private readonly works: { label: string; start: number; end: number }[] = [];
   private readonly tasks: { start: number; duration: number }[] = [];
+  private firstDrawn: number | null = null;
   readonly pointer: PointerKind;
   readonly start: number;
 
@@ -93,6 +97,11 @@ export class LatencyMeasures {
   frame(at: number): void {
     this.frames.push(at);
     this.handled.push(this.samples.length);
+  }
+
+  /** The stroke was drawn in its canvas (`performance.now()`): the first time is its first ink. */
+  drawn(at: number): void {
+    if (this.firstDrawn === null) this.firstDrawn = at;
   }
 
   /** The board did `label` from `start` to `end` (its save, its reconciliation, its image). */
@@ -133,6 +142,7 @@ export class LatencyMeasures {
       rate,
       received: this.samples.length,
       kept,
+      firstInk: this.firstDrawn === null ? null : Math.max(0, this.firstDrawn - this.start),
       median: percentile(delays, 0.5),
       p95: percentile(delays, 0.95),
       longTasks: during.length,
@@ -161,6 +171,11 @@ export function formatDelay(m: StrokeMeasure): string {
   return m.median === null ? "–" : `${ms(m.median)} / ${ms(m.p95)} ms`;
 }
 
+/** The delay from the press to the first ink: `24 ms`. */
+export function formatFirstInk(m: StrokeMeasure): string {
+  return m.firstInk === null ? "–" : `${ms(m.firstInk)} ms`;
+}
+
 /** The long tasks, and what the board was doing then when known: `2 (save)`. */
 export function formatLongTasks(m: StrokeMeasure): string {
   return m.causes.length > 0 ? `${m.longTasks} (${m.causes.join(", ")})` : String(m.longTasks);
@@ -186,6 +201,7 @@ export function measuresMarkdown(strokes: readonly NumberedMeasure[], userAgent:
     [
       String(m.n),
       formatPoints(m),
+      formatFirstInk(m),
       formatDelay(m),
       formatLongTasks(m),
       `${m.pointer} ${formatRate(m)}`,
@@ -199,8 +215,8 @@ export function measuresMarkdown(strokes: readonly NumberedMeasure[], userAgent:
     `Canvas latency measures, last ${strokes.length} of ${HISTORY_SIZE} strokes`,
     `User agent: ${userAgent}`,
     "",
-    "| # | pts got/kept | in→frame med/p95 | long tasks | pointer | UI | ink | window | ratio |",
-    "| --: | --- | --- | --- | --- | --- | --- | --- | --- |",
+    "| # | pts got/kept | 1st ink | in→frame med/p95 | long tasks | pointer | UI | ink | window | ratio |",
+    "| --: | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ...rows.map((row) => `| ${row} |`),
     "",
   ].join("\n");

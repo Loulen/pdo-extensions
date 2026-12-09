@@ -1,9 +1,22 @@
 // What the ink patches ask the board (CAN-17): every sample of the stroke's
 // pointer queued and appended at the move Excalidraw handles, placed where
 // Excalidraw would place it, with its pressure; Excalidraw's own way in a
-// browser that does not group samples; whether the ink is desynchronized.
+// browser that does not group samples; whether the ink is desynchronized; the
+// predicted tip of the stroke (Encre prédite), taken out before the next
+// samples and at the lift; the key of the stroke's canvas; its drawings.
 import { afterEach, describe, expect, it } from "vitest";
-import { appendSamples, groupsSamples, INK_HOOK, installInk, QUEUE_LIMIT, SampleQueue, type InkHook, type Sample } from "./inkHook";
+import {
+  appendSamples,
+  groupsSamples,
+  INK_HOOK,
+  installInk,
+  QUEUE_LIMIT,
+  SampleQueue,
+  strokeUpdate,
+  withoutTail,
+  type InkHook,
+  type Sample,
+} from "./inkHook";
 
 const sample = (x: number, y: number, pressure = 0.5): Sample => ({ x, y, pressure });
 
@@ -89,19 +102,29 @@ function browser(grouping: boolean) {
     clientY: number;
     pressure: number;
     coalesced: FakePointerEvent[];
-    constructor(type: string, init: { pointerId: number; clientX?: number; clientY?: number; pressure?: number; coalesced?: FakePointerEvent[] }) {
+    predicted: FakePointerEvent[];
+    constructor(
+      type: string,
+      init: { pointerId: number; clientX?: number; clientY?: number; pressure?: number; coalesced?: FakePointerEvent[]; predicted?: FakePointerEvent[] },
+    ) {
       super(type);
       this.pointerId = init.pointerId;
       this.clientX = init.clientX ?? 0;
       this.clientY = init.clientY ?? 0;
       this.pressure = init.pressure ?? 0.5;
       this.coalesced = init.coalesced ?? [];
+      this.predicted = init.predicted ?? [];
     }
   }
   if (grouping) {
     Object.defineProperty(FakePointerEvent.prototype, "getCoalescedEvents", {
       value(this: FakePointerEvent) {
         return this.coalesced;
+      },
+    });
+    Object.defineProperty(FakePointerEvent.prototype, "getPredictedEvents", {
+      value(this: FakePointerEvent) {
+        return this.predicted;
       },
     });
   }
@@ -119,7 +142,91 @@ function browser(grouping: boolean) {
 const removers: (() => void)[] = [];
 afterEach(() => removers.splice(0).forEach((remove) => remove()));
 
+describe("the predicted tip of the stroke", () => {
+  const event = { clientX: 10, clientY: 10, pressure: 0.6 };
+  const at = { x: 10, y: 10 };
+  const stroke = (points: [number, number][], pressures: number[]) => ({ x: 0, y: 0, points, pressures, simulatePressure: false });
+
+  it("appends the predicted points after the samples, pressed as hard as the last sample, and counts them", () => {
+    const { update, tail } = strokeUpdate(stroke([[0, 0]], [0.5]), 0, event, at, 1, [sample(5, 5, 0.6), sample(10, 10, 0.7)], [sample(12, 12, 0), sample(14, 14, 0)]);
+    expect(update).toEqual({ points: [[0, 0], [5, 5], [10, 10], [12, 12], [14, 14]], pressures: [0.5, 0.6, 0.7, 0.7, 0.7] });
+    expect(tail).toBe(2);
+  });
+
+  it("takes the previous prediction out before the next samples go in", () => {
+    const element = stroke([[0, 0], [5, 5], [12, 12], [14, 14]], [0.5, 0.6, 0.6, 0.6]);
+    const { update, tail } = strokeUpdate(element, 2, event, at, 1, [sample(8, 8, 0.4), sample(10, 10, 0.4)], []);
+    expect(update).toEqual({ points: [[0, 0], [5, 5], [8, 8], [10, 10]], pressures: [0.5, 0.6, 0.4, 0.4] });
+    expect(tail).toBe(0);
+  });
+
+  it("takes the move itself as the sample when none is queued, as Excalidraw would", () => {
+    const element = stroke([[0, 0], [12, 12]], [0.5, 0.5]);
+    const { update } = strokeUpdate(element, 1, event, at, 1, [], []);
+    expect(update).toEqual({ points: [[0, 0], [10, 10]], pressures: [0.5, 0.6] });
+  });
+
+  it("is nothing new without samples, prediction nor tail to take out, when the move is where the stroke is", () => {
+    expect(strokeUpdate(stroke([[0, 0], [10, 10]], [0.5, 0.6]), 0, event, at, 1, [], []).update).toBeNull();
+  });
+
+  it("never takes out the first point", () => {
+    expect(withoutTail(stroke([[0, 0], [1, 1]], [0.5, 0.5]), 5)).toMatchObject({ points: [[0, 0]], pressures: [0.5] });
+  });
+});
+
 describe("the hook of the board", () => {
+  it("draws the prediction at the tip while « Low-latency ink » is on, and takes it out at the lift", () => {
+    const b = browser(true);
+    let on = true;
+    removers.push(installInk(b.window, { desynchronized: () => on, predicted: () => on }));
+    const P = b.FakePointerEvent;
+    b.pointer("pointerdown", { pointerId: 3, clientX: 0, clientY: 0 });
+    const element = { x: 0, y: 0, points: [[0, 0]] as [number, number][], pressures: [0.5], simulatePressure: false };
+    const first = b.pointer("pointermove", {
+      pointerId: 3,
+      clientX: 2,
+      clientY: 0,
+      pressure: 0.6,
+      predicted: [new P("pointermove", { pointerId: 3, clientX: 4, clientY: 0 })],
+    });
+    Object.assign(element, b.hook()!.coalesced!(first, { x: 2, y: 0 }, 1, element));
+    expect(element.points).toEqual([[0, 0], [2, 0], [4, 0]]);
+    const second = b.pointer("pointermove", { pointerId: 3, clientX: 3, clientY: 0, pressure: 0.6 });
+    Object.assign(element, b.hook()!.coalesced!(second, { x: 3, y: 0 }, 1, element));
+    expect(element.points).toEqual([[0, 0], [2, 0], [3, 0]]);
+    const third = b.pointer("pointermove", {
+      pointerId: 3,
+      clientX: 5,
+      clientY: 0,
+      pressure: 0.6,
+      predicted: [new P("pointermove", { pointerId: 3, clientX: 7, clientY: 0 })],
+    });
+    Object.assign(element, b.hook()!.coalesced!(third, { x: 5, y: 0 }, 1, element));
+    expect(element.points).toEqual([[0, 0], [2, 0], [3, 0], [5, 0], [7, 0]]);
+    // The lift, heard before Excalidraw's: it ends the Element from its points, without the prediction.
+    b.pointer("pointerup", { pointerId: 3, clientX: 5, clientY: 0 });
+    expect(element.points).toEqual([[0, 0], [2, 0], [3, 0], [5, 0]]);
+    expect(element.pressures).toEqual([0.5, 0.6, 0.6, 0.6]);
+    on = false;
+    b.pointer("pointerdown", { pointerId: 3, clientX: 0, clientY: 0 });
+    const off = b.pointer("pointermove", { pointerId: 3, clientX: 2, clientY: 0, predicted: [new P("pointermove", { pointerId: 3, clientX: 4, clientY: 0 })] });
+    const fresh = { x: 0, y: 0, points: [[0, 0]] as [number, number][], pressures: [0.5], simulatePressure: false };
+    expect(b.hook()!.coalesced!(off, { x: 2, y: 0 }, 1, fresh)!.points).toEqual([[0, 0], [2, 0]]);
+  });
+
+  it("keys the stroke's canvas by its ink, and tells the board each drawing", () => {
+    const b = browser(true);
+    let on = false;
+    let drawn = 0;
+    removers.push(installInk(b.window, { desynchronized: () => on, drawn: () => (drawn += 1) }));
+    expect(b.hook()!.canvasKey).toBe("default");
+    on = true;
+    expect(b.hook()!.canvasKey).toBe("low-latency");
+    b.hook()!.drawn?.();
+    expect(drawn).toBe(1);
+  });
+
   it("appends at the move handled every sample of the moves since the last one, the dropped moves included", () => {
     const b = browser(true);
     removers.push(installInk(b.window, { desynchronized: () => false }));

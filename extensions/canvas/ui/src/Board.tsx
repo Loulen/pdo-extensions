@@ -51,8 +51,10 @@
 // Interface tablette, whatever the size of the screen (tabletInterface.ts).
 // The ink (CAN-17): two patches of Excalidraw at the build (vite.config.ts,
 // ADR-0012) ask the hook the board puts on `window` (inkHook.ts): every sample
-// of the pen goes into the stroke, and « Low-latency ink », on once a pen drew
-// in this browser, draws the stroke in progress in a desynchronized canvas.
+// of the pen goes into the stroke, the stroke's canvas stays mounted between
+// strokes, and « Low-latency ink », on once a pen drew in this browser, draws
+// the stroke in progress in a desynchronized canvas with the points the
+// browser predicts at its tip (never saved).
 // Loaded in its own chunk: the page and its tests never load Excalidraw.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
@@ -975,12 +977,16 @@ export default function Board({
   }, [measuring, root]);
 
   // The ink of who may draw (CAN-17): every sample of the stroke, and the
-  // low-latency canvas when « Low-latency ink » applies. A pen pressed here
+  // low-latency canvas and the predicted tip when « Low-latency ink » applies. A pen pressed here
   // turns it on by default (« auto ») from this very stroke: the press is
   // heard before Excalidraw's, which creates the stroke's canvas.
   useEffect(() => {
     if (readOnly || !root) return;
-    const remove = installInk(window, { desynchronized: () => lowLatencyInk.current });
+    const remove = installInk(window, {
+      desynchronized: () => lowLatencyInk.current,
+      predicted: () => lowLatencyInk.current,
+      drawn: () => probe.current?.drawn(),
+    });
     const onDown = (e: PointerEvent) => {
       if (e.pointerType !== "pen") return;
       detectPen();

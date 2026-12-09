@@ -15,6 +15,7 @@ function measure(overrides: Partial<StrokeMeasure> = {}): StrokeMeasure {
     rate: 240,
     received: 412,
     kept: 412,
+    firstInk: 24,
     median: 9,
     p95: 18,
     longTasks: 0,
@@ -40,7 +41,7 @@ describe("the pill", () => {
     const strokes: NumberedMeasure[] = [{ ...measure(), n: 2 }, { ...measure({ received: 10, kept: 1 }), n: 1 }];
     render(<LatencyPill strokes={strokes} open={false} onOpenChange={() => {}} />);
     const pill = screen.getByTestId("latency-pill");
-    expect(pill).toHaveTextContent(/^412\/412 pts\s*·\s*9 ms p95 18\s*·\s*0 long$/);
+    expect(pill).toHaveTextContent(/^412\/412 pts\s*·\s*24 ms 1st\s*·\s*9 ms p95 18\s*·\s*0 long$/);
     expect(pill.querySelector(".text-st-await")).toBeNull();
   });
 
@@ -64,7 +65,7 @@ describe("the pill", () => {
 describe("the history", () => {
   const strokes: NumberedMeasure[] = [
     { ...measure(), n: 10 },
-    { ...measure({ received: 388, kept: 131, median: 14, p95: 41, longTasks: 2, causes: ["save"], context: { ...TABLET, ink: "default" } }), n: 9 },
+    { ...measure({ received: 388, kept: 131, firstInk: null, median: 14, p95: 41, longTasks: 2, causes: ["save"], context: { ...TABLET, ink: "default" } }), n: 9 },
     { ...measure({ pointer: "touch", rate: 120, received: 122, kept: 120, context: { ui: "desktop", ink: "low-latency", width: 820, height: 600, ratio: 2 } }), n: 8 },
   ];
 
@@ -75,9 +76,9 @@ describe("the history", () => {
     expect(history).toHaveTextContent("last 3 of 10 · @2x");
     const rows = screen.getAllByTestId("latency-row");
     expect(rows.map((r) => [...r.querySelectorAll("td")].map((td) => td.textContent))).toEqual([
-      ["10", "412/412", "9 / 18 ms", "0", "240 Hz", "tablet", "low-latency", "1280×800"],
-      ["9", "388/131 (34 %)", "14 / 41 ms", "2", "240 Hz", "tablet", "default", "1280×800"],
-      ["8", "122/120", "9 / 18 ms", "0", "120 Hz", "desktop", "low-latency", "820×600"],
+      ["10", "412/412", "24 ms", "9 / 18 ms", "0", "240 Hz", "tablet", "low-latency", "1280×800"],
+      ["9", "388/131 (34 %)", "–", "14 / 41 ms", "2", "240 Hz", "tablet", "default", "1280×800"],
+      ["8", "122/120", "24 ms", "9 / 18 ms", "0", "120 Hz", "desktop", "low-latency", "820×600"],
     ]);
     expect(rows[0]).toHaveClass("bg-hover");
     expect(rows[1]).not.toHaveClass("bg-hover");
@@ -92,7 +93,7 @@ describe("the history", () => {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Copy" })));
     expect(copied).toHaveLength(1);
     expect(copied[0]).toContain(`User agent: ${navigator.userAgent}`);
-    expect(copied[0]).toContain("| 9 | 388/131 (34 %) | 14 / 41 ms | 2 (save) | pen 240 Hz | tablet | default | 1280×800 | @2x |");
+    expect(copied[0]).toContain("| 9 | 388/131 (34 %) | – | 14 / 41 ms | 2 (save) | pen 240 Hz | tablet | default | 1280×800 | @2x |");
     expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
     act(() => vi.advanceTimersByTime(2000));
     expect(screen.getByRole("button", { name: "Copy" })).toBeInTheDocument();

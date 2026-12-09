@@ -26,3 +26,15 @@ se comporte comme à l'origine.
 
 Une montée de version d'Excalidraw passe par la vérification des patchs (le build le force). Le
 jour où une version publiée offre l'équivalent d'un patch, ce patch est retiré au profit de l'API.
+
+## Complément (2026-12-09) : le canvas du trait gardé, l'encre prédite
+
+La recette sur tablette a montré un retard au posé du stylet. Excalidraw monte le canvas du trait en
+cours à chaque appui et le jette au lever : chaque appui alloue un canvas de la taille de la fenêtre
+(à @2.75x, environ 3200×1740 px) et son contexte avant la première encre, puis le ramasse-miettes
+libère le précédent. Deux patchs de plus, sous le même principe (un motif vérifié, le build qui
+échoue sans lui, le crochet du Board pour décider) : le canvas reste monté tant que le crochet est
+là, avec pour clé le mode d'encre (les options d'un contexte sont figées à sa création), et son rendu
+ne l'efface qu'une fois au repos. Avec « Low-latency ink », les points prédits par le navigateur
+(`getPredictedEvents`) sont ajoutés à la pointe du trait et retirés avant les échantillons suivants
+et au lever, avant qu'Excalidraw ne termine l'Élément : ils ne sont jamais enregistrés.

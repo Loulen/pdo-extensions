@@ -13,6 +13,7 @@ import { cn } from "./cn";
 import {
   HISTORY_SIZE,
   formatDelay,
+  formatFirstInk,
   formatPoints,
   formatRate,
   formatRatio,
@@ -64,7 +65,7 @@ export function LatencyPill({
   return (
     <Tooltip
       label="Latency of the last stroke"
-      description="Samples received/kept · delay from the input to the next frame, median and p95 · long tasks during the stroke. Click for the last 10 strokes."
+      description="Samples received/kept · delay from the press to the first ink · delay from the input to the next frame, median and p95 · long tasks during the stroke. Click for the last 10 strokes."
       side="top"
     >
       <button
@@ -80,6 +81,10 @@ export function LatencyPill({
             <PointerIcon pointer={last.pointer} className="text-text-3" />
             <span className={cn(lostSamples(last) && ALERT)}>
               {last.received}/{last.kept} <span className="text-text-3">pts</span>
+            </span>
+            <span className="text-text-3">·</span>
+            <span>
+              {last.firstInk === null ? "–" : Math.round(last.firstInk)} <span className="text-text-3">ms 1st</span>
             </span>
             <span className="text-text-3">·</span>
             {last.median === null ? (
@@ -108,7 +113,7 @@ export function LatencyPill({
 
 /** The pill's numbers, as words for a screen reader. */
 function pillText(m: NumberedMeasure): string {
-  return `${formatPoints(m)} points, ${formatDelay(m)}, ${m.longTasks} long tasks`;
+  return `${formatPoints(m)} points, 1st ink ${formatFirstInk(m)}, ${formatDelay(m)}, ${m.longTasks} long tasks`;
 }
 
 function LatencyHistoryTable({ strokes, onClose }: { strokes: readonly NumberedMeasure[]; onClose: () => void }) {
@@ -149,6 +154,7 @@ function LatencyHistoryTable({ strokes, onClose }: { strokes: readonly NumberedM
             <tr>
               <th className={head}>#</th>
               <th className={head}>pts got/kept</th>
+              <th className={head}>1st ink</th>
               <th className={head}>in→frame med/p95</th>
               <th className={head}>long</th>
               <th className={head}>pointer</th>
@@ -160,7 +166,7 @@ function LatencyHistoryTable({ strokes, onClose }: { strokes: readonly NumberedM
           <tbody>
             {strokes.length === 0 && (
               <tr>
-                <td colSpan={8} className={cn(cell, "text-text-3")}>
+                <td colSpan={9} className={cn(cell, "text-text-3")}>
                   Draw a stroke to measure it.
                 </td>
               </tr>
@@ -169,6 +175,7 @@ function LatencyHistoryTable({ strokes, onClose }: { strokes: readonly NumberedM
               <tr key={m.n} className={cn("border-t border-line-soft", i === 0 && "bg-hover")} data-testid="latency-row">
                 <td className={cn(cell, "text-text-3")}>{m.n}</td>
                 <td className={cn(cell, lostSamples(m) && ALERT)}>{formatPoints(m)}</td>
+                <td className={cell}>{formatFirstInk(m)}</td>
                 <td className={cell}>{formatDelay(m)}</td>
                 <td className={cn(cell, m.longTasks > 0 && ALERT)} title={m.causes.length > 0 ? `During: ${m.causes.join(", ")}` : undefined}>
                   {m.longTasks}

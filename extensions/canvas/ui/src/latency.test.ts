@@ -7,6 +7,7 @@ import {
   LatencyHistory,
   LatencyMeasures,
   formatDelay,
+  formatFirstInk,
   formatLongTasks,
   formatPoints,
   lostSamples,
@@ -35,6 +36,21 @@ function stroke({ frames, perFrame, lag, rate = 240 }: { frames: number; perFram
 }
 
 describe("the measures of a stroke", () => {
+  it("takes the first drawing of the stroke as its first ink, from the press; none when it was never drawn", () => {
+    const measures = new LatencyMeasures("pen", 100);
+    measures.sample(100);
+    measures.drawn(131);
+    measures.drawn(150);
+    measures.frame(140);
+    const m = measures.close(1, DESKTOP);
+    expect(m.firstInk).toBe(31);
+    expect(formatFirstInk(m)).toBe("31 ms");
+    const never = new LatencyMeasures("pen", 100);
+    never.sample(100);
+    expect(never.close(1, DESKTOP).firstInk).toBeNull();
+    expect(formatFirstInk(never.close(1, DESKTOP))).toBe("–");
+  });
+
   it("with no coalesced sample: one sample per event, all kept, no long task", () => {
     const measures = new LatencyMeasures("mouse", 100);
     // Press, three moves, lift: one sample each, each 4 ms before its frame.
@@ -151,6 +167,7 @@ function measure(overrides: Partial<StrokeMeasure> = {}): StrokeMeasure {
     rate: 240,
     received: 412,
     kept: 412,
+    firstInk: 24,
     median: 9,
     p95: 18,
     longTasks: 0,
@@ -189,7 +206,7 @@ describe("the history of the page", () => {
 describe("the text « Copy » gives", () => {
   it("is a Markdown table of every column, the user agent above, the newest first", () => {
     const history = new LatencyHistory();
-    history.add(measure({ received: 388, kept: 131, median: 14, p95: 41, longTasks: 2, causes: ["save"], context: { ...DESKTOP, ui: "tablet" } }));
+    history.add(measure({ received: 388, kept: 131, firstInk: null, median: 14, p95: 41, longTasks: 2, causes: ["save"], context: { ...DESKTOP, ui: "tablet" } }));
     history.add(measure({ pointer: "touch", rate: 120, context: { ui: "desktop", ink: "low-latency", width: 820, height: 600, ratio: 1.5 } }));
     const text = measuresMarkdown(history.list(), "Mozilla/5.0 (Linux; Android 14)");
     expect(text).toBe(
@@ -197,10 +214,10 @@ describe("the text « Copy » gives", () => {
         "Canvas latency measures, last 2 of 10 strokes",
         "User agent: Mozilla/5.0 (Linux; Android 14)",
         "",
-        "| # | pts got/kept | in→frame med/p95 | long tasks | pointer | UI | ink | window | ratio |",
-        "| --: | --- | --- | --- | --- | --- | --- | --- | --- |",
-        "| 2 | 412/412 | 9 / 18 ms | 0 | touch 120 Hz | desktop | low-latency | 820×600 | @1.5x |",
-        "| 1 | 388/131 (34 %) | 14 / 41 ms | 2 (save) | pen 240 Hz | tablet | default | 1280×800 | @2x |",
+        "| # | pts got/kept | 1st ink | in→frame med/p95 | long tasks | pointer | UI | ink | window | ratio |",
+        "| --: | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| 2 | 412/412 | 24 ms | 9 / 18 ms | 0 | touch 120 Hz | desktop | low-latency | 820×600 | @1.5x |",
+        "| 1 | 388/131 (34 %) | – | 14 / 41 ms | 2 (save) | pen 240 Hz | tablet | default | 1280×800 | @2x |",
         "",
       ].join("\n"),
     );

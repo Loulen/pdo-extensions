@@ -17,12 +17,19 @@ taille de l'écran ; réglage **par navigateur**, libellé « Tablet interface �
 _Avoid_: mode mobile, mode compact
 
 **Encre basse latence**:
-Le Trait en cours dessiné dans un canvas désynchronisé du compositeur ; réglage par navigateur,
-libellé « Low-latency ink », actif par défaut dès qu'un stylet est détecté (ADR-0012).
+Le Trait en cours dessiné dans un canvas désynchronisé du compositeur, gardé d'un trait à l'autre,
+avec l'Encre prédite à sa pointe ; réglage par navigateur, libellé « Low-latency ink », actif par
+défaut dès qu'un stylet est détecté (ADR-0012).
 _Avoid_: mode stylet (c'est le « pen mode » d'Excalidraw, qui ignore le doigt)
+
+**Encre prédite**:
+Les points que le navigateur prédit au-delà du dernier échantillon du stylet, dessinés à la pointe
+du Trait en cours pour que l'encre soit où va le stylet ; retirés avant les échantillons suivants
+et au lever, jamais enregistrés.
+_Avoid_: lissage, anticipation
 
 **Mesures de latence**:
 Les chiffres d'un Trait en cours, pris à son lever : échantillons reçus et gardés, délai de
-l'entrée à l'image (médiane, p95), tâches longues ; montrés par le panneau « Latency measures » (par
+l'appui à la première encre (« 1st ink »), délai de l'entrée à l'image (médiane, p95), tâches longues ; montrés par le panneau « Latency measures » (par
 navigateur) et produits par le banc de latence.
 _Avoid_: stats, métriques de perf

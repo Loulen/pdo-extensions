@@ -1,5 +1,5 @@
 // @vitest-environment node
-// The ink patches of Excalidraw (CAN-17, ADR-0012), against the bundle the
+// The ink patches of Excalidraw (CAN-17 and its follow-up, ADR-0012), against the bundle the
 // build patches (Excalidraw's production build, in node_modules): each finds
 // its pattern in one module, the patched code does what the hook says and
 // Excalidraw's own thing without it, and the build fails when a pattern is
@@ -8,7 +8,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { coalescedSamples, desynchronizedInk, patchPlugin, type ExcalidrawPatch } from "../vite.config";
+import { coalescedSamples, desynchronizedInk, keptStrokeCanvas, patchPlugin, type ExcalidrawPatch } from "../vite.config";
 import { INK_HOOK, type InkHook } from "./inkHook";
 
 const PROD = fileURLToPath(new URL("../node_modules/@excalidraw/excalidraw/dist/prod", import.meta.url));
@@ -136,55 +136,116 @@ describe("the patch of the coalesced samples", () => {
   });
 });
 
-describe("the patch of the low-latency ink", () => {
+describe("the patch of the canvas of the stroke in progress", () => {
   const [module] = patched(desynchronizedInk);
 
   it("finds the canvas of the stroke in progress, in one module, once", () => {
     expect(patched(desynchronizedInk)).toHaveLength(1);
-    expect(module.patched.match(new RegExp(`${INK_HOOK}\\?\\.desynchronized`, "g"))).toHaveLength(1);
+    expect(module.patched.match(new RegExp(`=globalThis\\.${INK_HOOK},pdoDraw=`, "g"))).toHaveLength(1);
+    expect(module.patched.match(/pdoInk\?\.desynchronized&&/g)).toHaveLength(1);
   });
 
-  /** Excalidraw's renderer of the stroke in progress, patched, up to its first use of the canvas. */
+  /**
+   * Excalidraw's renderer of the stroke in progress, patched, with doubles of
+   * what it calls: the canvas's size, its bootstrap (the context) and the
+   * drawing of an Element.
+   */
   function renderer() {
-    const at = module.patched.indexOf(`${INK_HOOK}?.desynchronized`);
-    const head = module.patched.slice(module.patched.lastIndexOf("=({canvas:", at) + 1, at);
-    const tail = module.patched.slice(at, module.patched.indexOf(";", at) + 1);
-    // `({canvas:e,…})=>{if(e){` then the patch: run up to it, the rest of the renderer left out.
-    return new Function(`return ${head}${tail}}}`)() as (config: { canvas: object }) => void;
-  }
-
-  function canvas() {
-    const asked: unknown[] = [];
-    return { asked, getContext: (...args: unknown[]) => asked.push(args) };
+    const at = module.patched.indexOf(`${INK_HOOK},pdoDraw=`);
+    const from = module.patched.lastIndexOf("=({canvas:", at) + 1;
+    const end = module.patched.indexOf("pdoInk?.drawn?.()}}", at) + "pdoInk?.drawn?.()}}".length;
+    const code = module.patched.slice(from, end);
+    const [, size, bootstrap] = /let\[[\w$]+,[\w$]+\]=([\w$]+)\(.*?=([\w$]+)\(\{canvas:/.exec(code)!;
+    const render = /pdoDraw\?([\w$]+)\(/.exec(code)![1];
+    const calls: unknown[] = [];
+    const context = {
+      save: () => calls.push("save"),
+      restore: () => calls.push("restore"),
+      scale: () => calls.push("scale"),
+      clearRect: () => calls.push("clear"),
+    };
+    const run = new Function(size, bootstrap, render, `return ${code}`)(
+      () => [100, 50],
+      () => {
+        calls.push("context");
+        return context;
+      },
+      (element: { id: string }) => calls.push(`draw ${element.id}`),
+    ) as (config: object) => void;
+    const canvas = { asked: [] as unknown[], getContext: (...args: unknown[]) => canvas.asked.push(args) };
+    const draw = (newElement: object | null) =>
+      run({ canvas, rc: {}, newElement, elementsMap: {}, allElementsMap: {}, scale: 2, appState: { zoom: { value: 1 } }, renderConfig: {} });
+    return { calls, canvas, draw };
   }
 
   it("asks the canvas a desynchronized 2D context when the hook says so", () => {
-    const c = canvas();
+    const { canvas, draw } = renderer();
     hooked({ desynchronized: true });
-    renderer()({ canvas: c });
+    draw({ id: "a", type: "freedraw" });
     hooked(undefined);
-    expect(c.asked).toEqual([["2d", { desynchronized: true }]]);
+    expect(canvas.asked).toEqual([["2d", { desynchronized: true }]]);
   });
 
   it("asks nothing when the hook says no, or without it: Excalidraw's own context", () => {
     for (const hook of [undefined, { desynchronized: false }]) {
-      const c = canvas();
+      const { canvas, draw } = renderer();
       hooked(hook);
-      renderer()({ canvas: c });
-      expect(c.asked).toEqual([]);
+      draw({ id: "a", type: "freedraw" });
+      expect(canvas.asked).toEqual([]);
     }
     hooked(undefined);
+  });
+
+  it("draws the stroke, restores the canvas's state and tells the hook each drawing", () => {
+    let drawn = 0;
+    hooked({ desynchronized: false, drawn: () => (drawn += 1) });
+    const { calls, draw } = renderer();
+    draw({ id: "a", type: "freedraw" });
+    draw({ id: "a", type: "freedraw" });
+    hooked(undefined);
+    expect(calls).toEqual(["context", "save", "scale", "draw a", "restore", "context", "save", "scale", "draw a", "restore"]);
+    expect(drawn).toBe(2);
+  });
+
+  it("clears the canvas once when no stroke is under way, then leaves it alone, until a stroke is drawn", () => {
+    let drawn = 0;
+    hooked({ desynchronized: false, drawn: () => (drawn += 1) });
+    const { calls, draw } = renderer();
+    draw(null);
+    draw(null);
+    draw({ id: "sel", type: "selection" });
+    expect(calls).toEqual(["context", "save", "scale", "clear", "restore"]);
+    calls.length = 0;
+    draw({ id: "a", type: "freedraw" });
+    draw(null);
+    draw(null);
+    hooked(undefined);
+    expect(calls).toEqual(["context", "save", "scale", "draw a", "restore", "context", "save", "scale", "clear", "restore"]);
+    expect(drawn).toBe(1);
+  });
+});
+
+describe("the patch that keeps the canvas of the stroke in progress", () => {
+  it("mounts it while the hook is there, keyed by the hook's canvasKey, in one module, once", () => {
+    const modules = patched(keptStrokeCanvas);
+    expect(modules).toHaveLength(1);
+    const [module] = modules;
+    expect(module.patched.match(new RegExp(`\\(this\\.state\\.newElement\\|\\|globalThis\\.${INK_HOOK}\\)&&`, "g"))).toHaveLength(1);
+    expect(module.patched.match(new RegExp(`\\{key:globalThis\\.${INK_HOOK}\\?\\.canvasKey,appState:this\\.state,`, "g"))).toHaveLength(1);
+    expect(module.patched).not.toMatch(/this\.state\.newElement&&[\w$]+\([\w$]+,\{appState:this\.state,scale:window\.devicePixelRatio,rc:this\.rc,/);
   });
 });
 
 describe("the build", () => {
-  for (const patch of [coalescedSamples, desynchronizedInk]) {
+  for (const patch of [coalescedSamples, desynchronizedInk, keptStrokeCanvas]) {
     it(`passes when ${patch.name} found its pattern`, () => {
       expect(build(patch, modules.map((m) => m.code))).not.toThrow();
     });
 
     it(`fails when ${patch.name} no longer finds its pattern`, () => {
-      const gone = modules.map((m) => m.code.replaceAll('"freedraw"', '"freehand"').replaceAll("allElementsMap:", "everyElement:"));
+      const gone = modules.map((m) =>
+        m.code.replaceAll('"freedraw"', '"freehand"').replaceAll("allElementsMap:", "everyElement:").replaceAll("this.state.newElement&&", "this.state.newElement!=null&&"),
+      );
       expect(build(patch, gone)).toThrow(patch.missing);
     });
   }

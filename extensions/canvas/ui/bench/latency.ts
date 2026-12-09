@@ -353,6 +353,7 @@ function row(result: Result): string {
     String(result.pass),
     String(s.length),
     `${received}/${kept} (${share})`,
+    ms(median(s.flatMap((m) => (m.firstInk === null ? [] : [m.firstInk])))),
     ms(median(s.flatMap((m) => (m.median === null ? [] : [m.median])))),
     ms(median(s.flatMap((m) => (m.p95 === null ? [] : [m.p95])))),
     String(longTasks),
@@ -402,11 +403,11 @@ async function main() {
   const lines = [
     `Latency bench: ${ELEMENTS} Elements, ${options["no-editor"] ? "no second client" : "a second client editing"}, pen at ${RATE} Hz (CDP), ${STROKES} strokes of ${STROKE_MS} ms per pass, Chrome ${version}`,
     "",
-    "| run | pass | strokes | pts got/kept | in→frame median | in→frame p95 | long tasks | during | pointer | UI | ink | window |",
-    "| --- | --: | --: | --- | --: | --: | --: | --- | --- | --- | --- | --- |",
+    "| run | pass | strokes | pts got/kept | 1st ink | in→frame median | in→frame p95 | long tasks | during | pointer | UI | ink | window |",
+    "| --- | --: | --: | --- | --: | --: | --: | --: | --- | --- | --- | --- | --- |",
     ...results.map((r) => `| ${row(r)} |`),
     "",
-    "Medians over the strokes of a pass (each stroke's own median and p95).",
+    "Medians over the strokes of a pass (each stroke's own first ink, median and p95).",
     ...runs.map(
       (run) =>
         `Spread between passes, ${run.name}: median ${spread(results.filter((r) => r.run === run.name), (m) => m.median)}, p95 ${spread(results.filter((r) => r.run === run.name), (m) => m.p95)}.`,

@@ -1,7 +1,9 @@
 // What feeds the Mesures de latence (latency.ts) from the browser, while
 // « Latency measures » is on: a press on the board's canvas with the
 // freehand tool starts a Trait en cours; each move gives its samples (the
-// coalesced ones included, by their timestamps); each frame its time; the
+// coalesced ones included, by their timestamps); each frame its time; each
+// drawing of the stroke in its canvas (`drawn`, from the ink hook), the first
+// of which is its first ink; the
 // lift, a last frame later, closes the stroke with the points the Element
 // kept. Long tasks come from a PerformanceObserver, where the browser has
 // one. Other gestures (a shape, a selection, a pan) measure nothing.
@@ -28,6 +30,8 @@ export interface ProbeHost {
 export interface LatencyProbe {
   /** The board did `label` since `start` (`performance.now()`): kept when a stroke is under way. */
   work(label: string, start: number): void;
+  /** The stroke under way was drawn in its canvas, now. */
+  drawn(): void;
   stop(): void;
 }
 
@@ -119,6 +123,7 @@ export function startLatencyProbe(
   root.addEventListener("pointerdown", onDown, true);
   return {
     work: (label, start) => stroke?.measures.work(label, start, performance.now()),
+    drawn: () => stroke?.measures.drawn(performance.now()),
     stop: () => {
       root.removeEventListener("pointerdown", onDown, true);
       end();
