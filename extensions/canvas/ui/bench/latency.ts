@@ -7,7 +7,7 @@
 // the panel shows: each stroke closed sends them on `window`
 // (src/latencyProbe.ts), computed by src/latency.ts.
 //
-//   pnpm run bench -- --url http://127.0.0.1:5172 [options]
+//   pnpm run bench --url http://127.0.0.1:5172 [options]
 //
 // Options:
 //   --url <url>          the PDO (default: $PDO_BENCH_URL, else http://127.0.0.1:5172)
@@ -31,7 +31,13 @@ import { chromium, type Browser, type BrowserContext, type CDPSession, type Page
 import { LATENCY_EVENT, formatRatio, percentile, type NumberedMeasure } from "../src/latency.ts";
 import { settingKey, type BrowserSetting } from "../src/browserSettings.ts";
 
+// pnpm 11 hands a `--` written after the script's name on to the script, npm does not: drop it, so
+// that `pnpm run bench -- --url …` and `npm run bench -- --url …` both work.
+const args = process.argv.slice(2);
+if (args[0] === "--") args.shift();
+
 const { values: options } = parseArgs({
+  args,
   options: {
     url: { type: "string", default: process.env.PDO_BENCH_URL ?? "http://127.0.0.1:5172" },
     token: { type: "string", default: process.env.PDO_BENCH_TOKEN },

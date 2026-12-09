@@ -183,9 +183,9 @@ at 240 Hz through the Chrome DevTools Protocol, and prints a Markdown table.
 
 ```bash
 cd extensions/canvas/ui
-pnpm run bench -- --url http://127.0.0.1:5172                 # the PDO's own screen
-pnpm run bench -- --url http://127.0.0.1:5172 --ui dist       # this build of the screen (`pnpm run build`)
-pnpm run bench -- --url http://127.0.0.1:5172 --with tabletInterface,lowLatencyInk
+pnpm run bench --url http://127.0.0.1:5172                 # the PDO's own screen
+pnpm run bench --url http://127.0.0.1:5172 --ui dist       # this build of the screen (`pnpm run build`)
+pnpm run bench --url http://127.0.0.1:5172 --with tabletInterface,lowLatencyInk
 ```
 
 Options: `--token`, `--elements`, `--strokes`, `--passes` (2 by default: the spread between them is
