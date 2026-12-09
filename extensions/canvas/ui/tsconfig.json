@@ -17,5 +17,5 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src", "bench", "vite.config.ts"]
+  "include": ["src", "bench", "patches", "vite.config.ts"]
 }
