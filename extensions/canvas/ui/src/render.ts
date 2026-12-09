@@ -1,15 +1,39 @@
 // The image of a scene (ADR-0011): the browser that saves a new version of the
-// scene exports its SVG a moment later and sends it to the daemon, which
-// rasterizes it for `pdo ext canvas view` and `export`. One entry point,
-// `sceneSaved(version)`, whatever carried the save; one image at a time, the
-// last version only. What the image shows besides the scene, the names of
-// the nodes, draws it again at the latest version known (`redraw`). Pure,
-// outside Excalidraw: the board gives `produce`.
+// scene exports its SVG and sends it to the daemon, which rasterizes it for
+// `pdo ext canvas view` and `export`. One entry point, `sceneSaved(version)`,
+// whatever carried the save; one image at a time, the last version only.
+// What the image shows besides the scene, the names of the nodes, draws it
+// again at the latest version known (`redraw`).
+//
+// At rest (ADR-0013): the image is drawn once the board has been still for
+// REST_DELAY ms, in the browser's idle time, and when the Canvas is left
+// (`flush`); never while a stroke is drawn (`strokeStarted` to
+// `strokeEnded`), whose ink it would hold up. Pure, outside Excalidraw: the
+// board gives `produce`.
 
 import { nodesAsFrames } from "./sceneNodes";
 
-/** How long after the last save an image is drawn, in ms. */
-export const RENDER_DELAY = 1500;
+/**
+ * How long the board stays still (no save, no stroke) before its image is
+ * drawn, in ms; the browser's idle time adds at most IDLE_TIMEOUT: about 5 s.
+ */
+export const REST_DELAY = 4000;
+
+/** The longest the image waits for the browser's idle time once the board is at rest, in ms. */
+export const IDLE_TIMEOUT = 1000;
+
+/** Runs `task` in the browser's idle time (at most IDLE_TIMEOUT ms later); the returned function cancels it. */
+export type IdleScheduler = (task: () => void) => () => void;
+
+/** `requestIdleCallback` where the browser has it (not Safari); else at once, the rest timer being a task of its own. */
+export const whenIdle: IdleScheduler = (task) => {
+  if (typeof requestIdleCallback !== "function") {
+    task();
+    return () => {};
+  }
+  const handle = requestIdleCallback(() => task(), { timeout: IDLE_TIMEOUT });
+  return () => cancelIdleCallback(handle);
+};
 
 /** The padding around the elements of the image, in canvas units. */
 export const IMAGE_PADDING = 10;
@@ -58,7 +82,10 @@ export interface RendererOptions {
   /** The image of the scene as it is now; `null`: nothing to draw. */
   produce: () => Promise<SceneImage | null>;
   send: (sceneVersion: number, image: SceneImage) => Promise<unknown>;
+  /** How long the board stays still before the image is drawn, in ms (REST_DELAY). */
   delay?: number;
+  /** When, once at rest, the image is drawn (`whenIdle`). */
+  idle?: IdleScheduler;
   onError?: (message: string) => void;
 }
 
@@ -76,6 +103,10 @@ export function imageOrigin(bounds: readonly number[], padding: number): { x: nu
 export class SceneRenderer {
   private readonly options: RendererOptions;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** Cancels the wait for the browser's idle time, once at rest. */
+  private idling: (() => void) | null = null;
+  /** A stroke is under way: no image until it ends. */
+  private drawing = false;
   /** The last version saved, waiting for its image. */
   private wanted: number | null = null;
   /** The last version whose image was sent. */
@@ -91,7 +122,7 @@ export class SceneRenderer {
     this.options = options;
   }
 
-  /** A new version of the scene was saved: its image is drawn a moment later. */
+  /** A new version of the scene was saved: its image is drawn once the board is at rest. */
   sceneSaved(version: number): void {
     this.known(version);
     if (this.disposed || version <= this.sent) return;
@@ -106,7 +137,7 @@ export class SceneRenderer {
 
   /**
    * What the image shows changed outside the scene (a node renamed): drawn
-   * again a moment later, at the latest version known, even one already sent.
+   * again once at rest, at the latest version known, even one already sent.
    */
   redraw(): void {
     if (this.disposed || this.latest < 0) return;
@@ -115,33 +146,62 @@ export class SceneRenderer {
     this.schedule();
   }
 
-  private schedule(): void {
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      void this.run();
-    }, this.options.delay ?? RENDER_DELAY);
+  /** A stroke started: no image is drawn until it ends, and the rest counts from its end. */
+  strokeStarted(): void {
+    this.drawing = true;
+    this.cancel();
   }
 
-  /** Draws the image waiting, now. */
-  async flush(): Promise<void> {
+  /** The stroke ended: the image waiting is drawn once the board is at rest again. */
+  strokeEnded(): void {
+    if (!this.drawing) return;
+    this.drawing = false;
+    if (this.wanted !== null && !this.disposed) this.schedule();
+  }
+
+  /** The wait for rest starts again; none while a stroke is under way (`strokeEnded` starts it). */
+  private schedule(): void {
+    this.cancel();
+    if (this.drawing) return;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      let ran = false;
+      const cancel = (this.options.idle ?? whenIdle)(() => {
+        ran = true;
+        this.idling = null;
+        void this.run();
+      });
+      // An idle time given at once has nothing left to cancel.
+      if (!ran) this.idling = cancel;
+    }, this.options.delay ?? REST_DELAY);
+  }
+
+  private cancel(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    await this.run();
+    this.idling?.();
+    this.idling = null;
+  }
+
+  /** Draws the image waiting, now, stroke or not (the Canvas is left). */
+  async flush(): Promise<void> {
+    this.cancel();
+    await this.run(true);
   }
 
   /** No image anymore (the board closes). */
   dispose(): void {
     this.disposed = true;
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = null;
+    this.cancel();
   }
 
-  private async run(): Promise<void> {
+  private async run(now = false): Promise<void> {
     if (this.running) {
       await this.running;
-      return this.run();
+      return this.run(now);
     }
+    // A stroke started while the image waited for idle time: drawn after it.
+    if (this.drawing && !now) return;
     const version = this.wanted;
     if (version === null || (version <= this.sent && !this.again) || this.disposed) return;
     this.wanted = null;
@@ -162,6 +222,7 @@ export class SceneRenderer {
     } finally {
       this.running = null;
     }
-    if (this.wanted !== null && (this.wanted > this.sent || this.again) && !this.timer) await this.run();
+    // Saved meanwhile: drawn at once, unless a stroke started or a wait for rest is under way.
+    if (this.wanted !== null && (this.wanted > this.sent || this.again) && !this.timer && !this.idling) await this.run(now);
   }
 }

@@ -49,7 +49,7 @@ A full-window page, opened by the Canvas icon of the top bar: a sidebar of Canva
 
 ### Live collaboration
 
-Each open Canvas holds a WebSocket with the daemon: what one person saves reaches the others within a second, reconciled Element by Element (highest version, then lowest nonce). Pointers, selections and avatars follow; a Reader follows in view mode.
+Each open Canvas holds a WebSocket with the daemon: what one person saves reaches the others within a second, reconciled Element by Element (highest version, then lowest nonce). A stroke drawn by hand stays local until the pen lifts, then appears whole for the others (ADR-0013). Pointers, selections and avatars follow; a Reader follows in view mode.
 
 [Docs →](docs/adr/0011-scene-reconciliee-element-par-element.md)
 
