@@ -1,0 +1,78 @@
+// The group « This browser » of Excalidraw's ☰ menu (CAN-14, design of node
+// 1QGsy5qV): the settings of this browser (browserSettings.ts), each a row
+// with its icon, its label and a switch at the right. A click on the row or
+// on the switch toggles it and leaves the menu open. Shown in view mode too.
+// CAN-15 brings « Latency measures »; « Tablet interface » and « Low-latency
+// ink » join the group with their tickets.
+//
+// Excalidraw's menu parts are handed in by the board (`MainMenu.Group`,
+// `MainMenu.ItemCustom`): this module, and its tests, never load Excalidraw.
+// An item of its own (`MainMenu.Item`) is a button, which cannot hold the
+// switch (a button too).
+import type { ComponentType, HTMLAttributes, MouseEvent, ReactNode } from "react";
+import { Gauge } from "lucide-react";
+import { Switch } from "@pdo/extension-ui";
+import { useBrowserSetting, writeSetting } from "./browserSettings";
+
+export interface MenuParts {
+  Group: ComponentType<{ title: string; children: ReactNode }>;
+  Item: ComponentType<{ className?: string; children: ReactNode } & HTMLAttributes<HTMLDivElement>>;
+}
+
+/** The icon of a row: a `lucide-react` icon. */
+type RowIcon = ComponentType<{ size?: number; strokeWidth?: number; "aria-hidden"?: boolean }>;
+
+/** One setting of the group: a click anywhere on the row toggles it. */
+export function SettingItem({
+  Item,
+  icon: Icon,
+  label,
+  mention,
+  checked,
+  onChange,
+}: {
+  Item: MenuParts["Item"];
+  icon: RowIcon;
+  label: string;
+  /** A word after the label, dimmed (« auto »). */
+  mention?: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  const onRow = (e: MouseEvent<HTMLDivElement>) => {
+    // The switch toggles on its own click.
+    if ((e.target as Element).closest('[role="switch"]')) return;
+    onChange(!checked);
+  };
+  return (
+    <Item className="pdo-browser-setting" onClick={onRow} data-testid="browser-setting">
+      <div className="dropdown-menu-item__icon">
+        <Icon size={16} strokeWidth={1.75} aria-hidden />
+      </div>
+      <div className="dropdown-menu-item__text">
+        <span>
+          {label}
+          {mention && <span className="ml-2 text-xs text-text-3">{mention}</span>}
+        </span>
+      </div>
+      <span className="ml-auto flex shrink-0 items-center">
+        <Switch checked={checked} onChange={onChange} label={label} />
+      </span>
+    </Item>
+  );
+}
+
+export default function BrowserSettingsItems({ Group, Item }: MenuParts) {
+  const measures = useBrowserSetting("latencyMeasures") === true;
+  return (
+    <Group title="This browser">
+      <SettingItem
+        Item={Item}
+        icon={Gauge}
+        label="Latency measures"
+        checked={measures}
+        onChange={(on) => writeSetting("latencyMeasures", on)}
+      />
+    </Group>
+  );
+}

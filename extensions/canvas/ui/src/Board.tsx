@@ -37,11 +37,17 @@
 // (SendToNode.tsx). « Go to node » opens the node's Canvas, centres the node
 // and activates its terminal. A node renamed draws the image of the scene
 // again: `view` shows its new name.
+//
+// The settings of this browser (CAN-14): the group « This browser » of the ☰
+// menu (BrowserSettingsItems.tsx). « Latency measures » (CAN-15) measures each
+// Trait en cours (latencyProbe.ts) and shows the pill of its Mesures de
+// latence (LatencyPill.tsx).
 // Loaded in its own chunk: the page and its tests never load Excalidraw.
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   CaptureUpdateAction,
   Excalidraw,
+  Footer,
   MainMenu,
   exportToBlob,
   exportToSvg,
@@ -50,6 +56,7 @@ import {
   reconcileElements,
   restoreElements,
   sceneCoordsToViewportCoords,
+  useDevice,
   viewportCoordsToSceneCoords,
 } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI, BinaryFiles, AppState, BinaryFileData } from "@excalidraw/excalidraw/types";
@@ -76,6 +83,10 @@ import SendMenuItem, { useContextMenuSlot } from "./SendMenuItem";
 import SendToNode, { type Selection } from "./SendToNode";
 import { canSend, isSendShortcut, onNodeFocus, requestNodeFocus, selectionToSend, takeNodeFocus } from "./send";
 import type { SendTarget } from "./api";
+import { useBrowserSetting } from "./browserSettings";
+import BrowserSettingsItems from "./BrowserSettingsItems";
+import LatencyPanel from "./LatencyPill";
+import { startLatencyProbe, type LatencyProbe } from "./latencyProbe";
 
 /** A node's Element as the board last saw it (Excalidraw's JSON). */
 type SeenElement = { id: string; type: string; link?: string | null; isDeleted: boolean };
@@ -159,6 +170,10 @@ export default function Board({
   const [fullScreen, setFullScreen] = useState<string | null>(null);
   const fullScreenRef = useRef(fullScreen);
   fullScreenRef.current = fullScreen;
+  /** « Latency measures », chosen in this browser: each stroke measured, its pill shown. */
+  const measuring = useBrowserSetting("latencyMeasures") === true;
+  /** What measures the strokes while « Latency measures » is on; it hears what the board does meanwhile. */
+  const probe = useRef<LatencyProbe | null>(null);
 
   /** A node as the daemon now says it is: replaces the one held. */
   const keepNode = useCallback((node: CanvasNode) => {
@@ -258,6 +273,7 @@ export default function Board({
   const applyRemote = useCallback(
     (remote: StoredElement[], background: string | null) => {
       if (!loaded || !excalidraw) return;
+      const started = performance.now();
       const merged = reconcileElements(
         excalidraw.getSceneElementsIncludingDeleted(),
         remote as unknown as RemoteExcalidrawElement[],
@@ -294,6 +310,7 @@ export default function Board({
           .catch(() => {})
           .finally(() => fetching.current.delete(fileId));
       }
+      probe.current?.work("reconcile", started);
     },
     [api, canvas.id, excalidraw, knowElements, loaded],
   );
@@ -304,6 +321,7 @@ export default function Board({
       await saving.current;
       return save(leaving);
     }
+    const started = performance.now();
     const { elements, files, background } = latest.current;
     // A copy of a node under way waits for its own node: the scene is saved
     // once its Element shows it (that change saves again).
@@ -332,6 +350,7 @@ export default function Board({
       if (sent.sceneVersion !== null) renderer.current?.sceneSaved(sent.sceneVersion);
     })();
     saving.current = run;
+    probe.current?.work("save", started);
     try {
       await run;
     } catch (e) {
@@ -472,7 +491,7 @@ export default function Board({
     [root],
   );
 
-  const onChange = useCallback(
+  const changed = useCallback(
     (elements: readonly OrderedExcalidrawElement[], appState: AppState, files: BinaryFiles) => {
       link.current?.selection(selectedIds(appState.selectedElementIds));
       // Another tool picked: no node to pose.
@@ -505,6 +524,18 @@ export default function Board({
       }, SAVE_INTERVAL);
     },
     [askBeforeDeleting, copyNode, focusTerminal, readOnly, root, save],
+  );
+  // Excalidraw's `onChange`; a stroke being measured hears how long it took.
+  const onChange = useCallback(
+    (elements: readonly OrderedExcalidrawElement[], appState: AppState, files: BinaryFiles) => {
+      const started = performance.now();
+      try {
+        changed(elements, appState, files);
+      } finally {
+        probe.current?.work("onChange", started);
+      }
+    },
+    [changed],
   );
 
   // Posing a node: the tool picked, a press then a release on the canvas draw
@@ -806,6 +837,36 @@ export default function Board({
   // Its dialogs: no link out of PDO, the focus kept (Escape closes them).
   useEffect(() => tameDialogs(document), []);
 
+  // « Latency measures » on: each Trait en cours drawn here is measured,
+  // closed at its lift (latencyProbe.ts).
+  useEffect(() => {
+    if (!measuring || !root) return;
+    const current = startLatencyProbe(root, {
+      freehand: () => apiRef.current?.getAppState().activeTool.type === "freedraw",
+      strokeElement: () => {
+        const drawn = apiRef.current?.getAppState().newElement;
+        return drawn?.type === "freedraw" ? drawn.id : null;
+      },
+      pointsOf: (id) => {
+        const element = apiRef.current?.getSceneElementsIncludingDeleted().find((e) => e.id === id);
+        return element && !element.isDeleted && element.type === "freedraw" ? element.points.length : null;
+      },
+      context: () => ({
+        ui: root.querySelector(".excalidraw.excalidraw--mobile") ? "tablet" : "desktop",
+        // The Encre basse latence comes with CAN-17.
+        ink: "default",
+        width: window.innerWidth,
+        height: window.innerHeight,
+        ratio: window.devicePixelRatio || 1,
+      }),
+    });
+    probe.current = current;
+    return () => {
+      current.stop();
+      if (probe.current === current) probe.current = null;
+    };
+  }, [measuring, root]);
+
   // Whether Excalidraw is still there: once gone, its scene is empty.
   const mounted = useRef(true);
   useEffect(() => {
@@ -821,41 +882,50 @@ export default function Board({
     if (!loaded || readOnly) return;
     const current = new SceneRenderer({
       produce: async () => {
-        const excalidraw = apiRef.current;
-        const scene = sceneToDraw(
-          latest.current,
-          mounted.current && excalidraw
-            ? () => ({
-                elements: excalidraw.getSceneElements(),
-                files: excalidraw.getFiles(),
-                background: excalidraw.getAppState().viewBackgroundColor,
-              })
-            : null,
-        );
-        if (!scene) return null;
-        const elements = forImage(scene.elements, names.current);
-        const origin = imageOrigin(getCommonBounds(elements), IMAGE_PADDING);
-        if (!origin) return null;
-        const svg = await exportToSvg({
-          elements,
-          files: scene.files,
-          exportPadding: IMAGE_PADDING,
-          // The daemon has the fonts: no subsetting at each save.
-          skipInliningFonts: true,
-          // Light, at its size, without the scene inside.
-          appState: {
-            viewBackgroundColor: scene.background,
-            exportBackground: true,
-            exportWithDarkMode: false,
-            exportScale: 1,
-            exportEmbedScene: false,
-          },
-        });
-        return { svg: svg.outerHTML, ...origin };
+        const started = performance.now();
+        try {
+          return await produceImage();
+        } finally {
+          probe.current?.work("image", started);
+        }
       },
       send: (version, image) => api.putRender(canvas.id, version, image.x, image.y, image.svg),
       onError: (message) => console.warn(`canvas: the image of the scene could not be sent: ${message}`),
     });
+    /** The image of the scene, an SVG, and where it starts in the scene. */
+    async function produceImage() {
+      const excalidraw = apiRef.current;
+      const scene = sceneToDraw(
+        latest.current,
+        mounted.current && excalidraw
+          ? () => ({
+              elements: excalidraw.getSceneElements(),
+              files: excalidraw.getFiles(),
+              background: excalidraw.getAppState().viewBackgroundColor,
+            })
+          : null,
+      );
+      if (!scene) return null;
+      const elements = forImage(scene.elements, names.current);
+      const origin = imageOrigin(getCommonBounds(elements), IMAGE_PADDING);
+      if (!origin) return null;
+      const svg = await exportToSvg({
+        elements,
+        files: scene.files,
+        exportPadding: IMAGE_PADDING,
+        // The daemon has the fonts: no subsetting at each save.
+        skipInliningFonts: true,
+        // Light, at its size, without the scene inside.
+        appState: {
+          viewBackgroundColor: scene.background,
+          exportBackground: true,
+          exportWithDarkMode: false,
+          exportScale: 1,
+          exportEmbedScene: false,
+        },
+      });
+      return { svg: svg.outerHTML, ...origin };
+    }
     renderer.current = current;
     current.known(loaded.sceneVersion);
     if (loaded.renderVersion === null || loaded.renderVersion < loaded.sceneVersion) {
@@ -1116,9 +1186,12 @@ export default function Board({
           <MainMenu.DefaultItems.SearchMenu />
           <MainMenu.DefaultItems.Help />
           {!readOnly && <MainMenu.DefaultItems.ClearCanvas />}
+          <MainMenu.Separator />
+          <BrowserSettingsItems Group={MainMenu.Group} Item={MainMenu.ItemCustom} />
           {!readOnly && <MainMenu.Separator />}
           {!readOnly && <MainMenu.DefaultItems.ChangeCanvasBackground />}
         </MainMenu>
+        {measuring && <LatencyDock />}
       </Excalidraw>
       {fullScreen && <NodeFullScreen nodeId={fullScreen} onLeave={() => setFullScreen(null)} />}
       {details && (
@@ -1151,6 +1224,63 @@ function ReadOnlyPill({ why }: { why: string }) {
         <span>Read only</span>
       </div>
     </Tooltip>
+  );
+}
+
+/**
+ * Where the pill of the Mesures de latence sits: right of the zoom and undo
+ * islands in Excalidraw's desktop interface (its footer), above the bottom
+ * bar in its mobile one (the Interface tablette); under Excalidraw's menus in
+ * both.
+ */
+function LatencyDock() {
+  const device = useDevice();
+  if (!device.editor.isMobile) {
+    // Anchored at the footer's bottom edge: the history unfolds upwards,
+    // over the board, and leaves Excalidraw's islands where they are.
+    return (
+      <Footer>
+        <div className="relative ml-2 min-w-0 flex-1" data-testid="latency-dock">
+          <div className="absolute bottom-0 left-0 max-w-full">
+            <LatencyPanel />
+          </div>
+        </div>
+      </Footer>
+    );
+  }
+  return <MobileLatencyDock />;
+}
+
+/** The pill above Excalidraw's bottom bar, at its left edge, as high as the bar is. */
+function MobileLatencyDock() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [place, setPlace] = useState<CSSProperties | null>(null);
+  useLayoutEffect(() => {
+    const container = ref.current?.closest<HTMLElement>(".excalidraw");
+    const bar = container?.querySelector<HTMLElement>(".App-bottom-bar > .Island");
+    if (!container || !bar) return;
+    const measure = () => {
+      const box = container.getBoundingClientRect();
+      const island = bar.getBoundingClientRect();
+      setPlace({ left: island.left - box.left, right: box.right - island.right, bottom: box.bottom - island.top + 8 });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(bar);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <div
+      ref={ref}
+      className="pdo-latency-dock pointer-events-none absolute z-[4] flex"
+      style={place ?? { visibility: "hidden" }}
+      data-testid="latency-dock"
+    >
+      <div className="pointer-events-auto min-w-0 max-w-full">
+        <LatencyPanel />
+      </div>
+    </div>
   );
 }
 

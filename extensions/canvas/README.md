@@ -169,6 +169,29 @@ the first that applies wins:
 - `CANVAS_UI_DIST=<absolute path>`: an already built bundle (the `dist/` of `pnpm run build`);
 - else `pnpm run build` in `extensions/canvas/ui/`, after `pnpm install --frozen-lockfile`.
 
+### The latency bench
+
+« Latency measures », in the group « This browser » of the ☰ menu (a setting of the browser, kept
+in its local storage), shows a pill with the Mesures de latence of the last stroke drawn by hand:
+samples received and kept, delay from the input to the next frame (median, p95), long tasks. It
+unfolds into the last 10 strokes, with their context; « Copy » gives them as a Markdown table.
+
+The bench measures the same numbers without a tablet: against a running PDO with Canvas installed,
+reachable as the local operator (a PDO launched apart) or with a personal token, it seeds a Canvas
+of 2,000 Elements, opens it in Chrome with a second browser context editing it, draws pen strokes
+at 240 Hz through the Chrome DevTools Protocol, and prints a Markdown table.
+
+```bash
+cd extensions/canvas/ui
+pnpm run bench -- --url http://127.0.0.1:5172                 # the PDO's own screen
+pnpm run bench -- --url http://127.0.0.1:5172 --ui dist       # this build of the screen (`pnpm run build`)
+pnpm run bench -- --url http://127.0.0.1:5172 --with tabletInterface,lowLatencyInk
+```
+
+Options: `--token`, `--elements`, `--strokes`, `--passes` (2 by default: the spread between them is
+printed), `--rate`, `--no-editor`, `--chrome <path>`, `--headed`, `--keep` (the Canvas is moved to
+the Trash otherwise), `--json`. It needs Google Chrome installed (`--chrome` for another one).
+
 ### Compile it into a Distribution instead
 
 The crate is a library plus a one-line executable, so a Distribution that builds its own PDO can
