@@ -119,3 +119,11 @@
 .pdo-canvas .layer-ui__wrapper__footer .footer-center {
   align-self: stretch;
 }
+
+/* The Interface tablette (CAN-18): the bottom bar, and the ☰ menu it opens
+   over the whole width, stop before the node drawer while it is open (its
+   width in `--pdo-canvas-drawer-width`, Board.tsx), so that the menu's
+   switches and undo stay in reach. */
+.pdo-canvas .excalidraw--mobile .App-bottom-bar {
+  right: var(--pdo-canvas-drawer-width, 0px);
+}

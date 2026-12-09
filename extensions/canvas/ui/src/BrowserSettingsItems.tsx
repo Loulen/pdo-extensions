@@ -3,16 +3,17 @@
 // with its icon, its label and a switch at the right. A click on the row or
 // on the switch toggles it and leaves the menu open. Shown in view mode too,
 // but for « Low-latency ink » (nothing to draw there).
-// CAN-15 brings « Latency measures », CAN-17 « Low-latency ink » (on by
-// default once a pen drew here, « auto » until this browser chooses);
-// « Tablet interface » joins the group with its ticket.
+// « Tablet interface » (CAN-18) imposes the Interface tablette;
+// « Low-latency ink » (CAN-17) is on by default once a pen drew here, « auto »
+// until this browser chooses;
+// « Latency measures » (CAN-15) shows the pill of the Mesures de latence.
 //
 // Excalidraw's menu parts are handed in by the board (`MainMenu.Group`,
 // `MainMenu.ItemCustom`): this module, and its tests, never load Excalidraw.
 // An item of its own (`MainMenu.Item`) is a button, which cannot hold the
 // switch (a button too).
 import type { ComponentType, HTMLAttributes, MouseEvent, ReactNode } from "react";
-import { Gauge, PenLine } from "lucide-react";
+import { Gauge, PenLine, Tablet } from "lucide-react";
 import { Switch } from "@pdo/extension-ui";
 import { useBrowserSetting, useLowLatencyInk, writeSetting } from "./browserSettings";
 
@@ -65,10 +66,18 @@ export function SettingItem({
 }
 
 export default function BrowserSettingsItems({ Group, Item, readOnly = false }: MenuParts & { readOnly?: boolean }) {
+  const tablet = useBrowserSetting("tabletInterface") === true;
   const measures = useBrowserSetting("latencyMeasures") === true;
   const ink = useLowLatencyInk();
   return (
     <Group title="This browser">
+      <SettingItem
+        Item={Item}
+        icon={Tablet}
+        label="Tablet interface"
+        checked={tablet}
+        onChange={(on) => writeSetting("tabletInterface", on)}
+      />
       {!readOnly && (
         <SettingItem
           Item={Item}

@@ -62,4 +62,13 @@ describe("Excalidraw in PDO's surfaces", () => {
     expect(getComputedStyle(board).getPropertyValue("--color-primary").trim()).toBe("var(--primary)");
     expect(getComputedStyle(page.querySelector(".default-sidebar-trigger")!).display).toBe("none");
   });
+
+  it("stops the bottom bar of the Interface tablette before the node drawer, and only that one", () => {
+    const page = document.createElement("div");
+    page.className = "pdo-canvas";
+    page.innerHTML = `<div class="excalidraw excalidraw--mobile"><div class="App-bottom-bar" id="tablet"></div></div><div class="excalidraw"><div class="App-bottom-bar" id="desktop"></div></div>`;
+    document.body.appendChild(page);
+    expect(getComputedStyle(page.querySelector("#tablet")!).right).toBe("var(--pdo-canvas-drawer-width, 0px)");
+    expect(getComputedStyle(page.querySelector("#desktop")!).right).not.toContain("--pdo-canvas-drawer-width");
+  });
 });

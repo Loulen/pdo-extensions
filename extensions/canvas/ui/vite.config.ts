@@ -11,6 +11,7 @@ import { defineConfig, type Plugin } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { INK_HOOK } from "./src/inkHook.ts";
+import { holdsBreakpoint, patchTabletInterface } from "./patches/tabletInterface.ts";
 
 const shim = (file: string) => fileURLToPath(new URL(`./src/shims/${file}`, import.meta.url));
 
@@ -176,6 +177,32 @@ export const desynchronizedInk: ExcalidrawPatch = {
 };
 
 /**
+ * The Interface tablette (CAN-18, ADR-0012): Excalidraw's mobile breakpoint
+ * behind the board's flag, computed again on a `resize`
+ * (patches/tabletInterface.ts). The build fails if Excalidraw's breakpoint or
+ * its `onResize` changed shape.
+ */
+function tabletInterface(): Plugin {
+  let patched = false;
+  return {
+    name: "canvas-tablet-interface",
+    apply: "build",
+    transform(code, id) {
+      if (!id.includes("@excalidraw/excalidraw") || !holdsBreakpoint(code)) return null;
+      const next = patchTabletInterface(code);
+      if (next === null) return null;
+      patched = true;
+      return { code: next, map: null };
+    },
+    buildEnd(error) {
+      if (!error && !patched) {
+        throw new Error("Excalidraw's isMobileBreakpoint or onResize was not found: « Tablet interface » would do nothing");
+      }
+    },
+  };
+}
+
+/**
  * `react-dom`, through a shim that adds what the core's shared module lacks
  * (`unstable_batchedUpdates`, imported by name by Excalidraw); the shim itself
  * imports the shared module.
@@ -194,7 +221,7 @@ function sharedReactDom(): Plugin {
 }
 
 export default defineConfig(({ command }) => ({
-  plugins: [sharedReactDom(), react(), tailwindcss(), excalidrawFonts(), noCdnFallback(), noLinkIconOnNodes(), patchPlugin(coalescedSamples), patchPlugin(desynchronizedInk)],
+  plugins: [sharedReactDom(), react(), tailwindcss(), excalidrawFonts(), noCdnFallback(), noLinkIconOnNodes(), tabletInterface(), patchPlugin(coalescedSamples), patchPlugin(desynchronizedInk)],
   resolve: {
     // CommonJS packages that would `require("react")` in the browser.
     alias: [

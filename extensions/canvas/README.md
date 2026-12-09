@@ -49,7 +49,7 @@ A full-window page, opened by the Canvas icon of the top bar: a sidebar of Canva
 
 ### Live collaboration
 
-Each open Canvas holds a WebSocket with the daemon: what one person saves reaches the others within a second, reconciled Element by Element (highest version, then lowest nonce). Pointers, selections and avatars follow; a Reader follows in view mode.
+Each open Canvas holds a WebSocket with the daemon: what one person saves reaches the others within a second, reconciled Element by Element (highest version, then lowest nonce). A stroke drawn by hand stays local until the pen lifts, then appears whole for the others (ADR-0013). Pointers, selections and avatars follow; a Reader follows in view mode.
 
 [Docs →](docs/adr/0011-scene-reconciliee-element-par-element.md)
 
@@ -161,6 +161,13 @@ in a slot placed after the eraser, and placed again when Excalidraw rebuilds its
 (`NodeTools.tsx`). Excalidraw draws a link icon on every embeddable: the build removes it from the
 nodes (`vite.config.ts`, `noLinkIconOnNodes`) and fails when `renderLinkIcon` changes shape after an
 Excalidraw upgrade.
+
+Excalidraw chooses its mobile interface from the size of its container only. « Tablet interface », in
+the group « This browser » of the ☰ menu (a setting of the browser), imposes it whatever the size:
+the build patches Excalidraw's `isMobileBreakpoint` behind a flag the board sets, and makes a
+`resize` of the window compute the container's breakpoint again, so that the interface switches
+without a reload (`patches/tabletInterface.ts`, ADR-0012). The build fails when either point changes
+shape after an Excalidraw upgrade.
 
 Two more patches serve the pen (ADR-0012), each asking a hook the board puts on `window`
 (`src/inkHook.ts`): `coalescedSamples` appends to a freehand stroke every sample the browser
