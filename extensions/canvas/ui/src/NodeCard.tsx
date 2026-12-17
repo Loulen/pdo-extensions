@@ -6,7 +6,7 @@
 // while it waits for someone. Under 50 % of zoom, its name and state only, at
 // a size read at any zoom; off screen, no terminal; in full screen
 // (NodeFullScreen), its terminal is there, not here.
-import { createContext, memo, useContext, useMemo, useState } from "react";
+import { createContext, memo, useContext, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { Bot, Maximize2, Minimize2, SquareTerminal } from "lucide-react";
 import { IconButton, SessionTerminal, toast } from "@pdo/extension-ui";
 import type { CanvasNode, HarnessCatalog, RightName } from "./api";
@@ -132,15 +132,27 @@ export function FullScreenButton({ context, node }: { context: NodesContext; nod
 }
 
 /**
- * Excalidraw's zoom, to the hundredth: a wheel gesture passes through many
- * values, and each one would change the terminal's font and fit it again.
+ * How long the canvas zoom stays still before a live terminal takes it in its
+ * font: a wheel gesture passes through many values, and each new font fits
+ * the terminal again, so resizes its session for every viewer.
  */
-const roundZoom = (zoom: number | undefined) => Math.round((zoom || 1) * 100) / 100;
+export const ZOOM_SETTLE_MS = 250;
+
+/** `value`, once it has not changed for `delay` ms. */
+function useSettled(value: number, delay: number): number {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    if (value === settled) return;
+    const timer = setTimeout(() => setSettled(value), delay);
+    return () => clearTimeout(timer);
+  }, [value, settled, delay]);
+  return settled;
+}
 
 /**
  * Excalidraw renders the nodes at each change of its view (a scroll, a zoom):
  * a card renders again only when what it shows changes: its zoom sizes the
- * compact card, and its live terminal cancels it.
+ * compact card, and its live terminal takes it in its font.
  */
 function sameView(a: { nodeId: string; view?: NodeView }, b: { nodeId: string; view?: NodeView }): boolean {
   return (
@@ -275,19 +287,30 @@ function FullNode({
  * copy), its text at the session's Zoom du terminal. xterm maps the pointer to
  * a row from its visual rect and its unscaled cells: under Excalidraw's
  * `scale(zoom)` a drag would select rows away from the pointer. Its frame
- * cancels that scale exactly, and the terminal carries the zoom in its font
- * instead: the same look, and a rect that is its layout. Its font and its size
- * follow the zoom to the hundredth only (the card hides the difference), so a
- * wheel gesture fits the terminal again once per hundredth, not at each step.
+ * cancels that scale, and the terminal carries the zoom in its font instead:
+ * the same look, and a rect that is its layout. The bar takes the zoom back
+ * (`--pdo-node-zoom`, excalidraw.css), as the rest of the card.
+ *
+ * The font follows the zoom once it settles: during a wheel gesture the frame
+ * cancels the settled zoom only, so the terminal scales with the card as
+ * before, and its session is resized once per gesture, not at each step.
  */
 function NodeTerminal({ session, zoom }: { session: string; zoom: number }) {
-  const font = roundZoom(zoom);
+  const font = useSettled(zoom, ZOOM_SETTLE_MS);
   const terminal = useMemo(() => <SessionTerminal session={session} zoom={font} />, [session, font]);
   return (
     <div className="pdo-node-terminal relative min-h-0 flex-1 overflow-hidden" data-testid="node-terminal">
       <div
         className="absolute left-0 top-0 flex flex-col"
-        style={{ width: `${font * 100}%`, height: `${font * 100}%`, transform: `scale(${1 / zoom})`, transformOrigin: "0 0" }}
+        style={
+          {
+            width: `${font * 100}%`,
+            height: `${font * 100}%`,
+            transform: `scale(${1 / font})`,
+            transformOrigin: "0 0",
+            "--pdo-node-zoom": String(font),
+          } as CSSProperties
+        }
         data-testid="node-terminal-frame"
       >
         {terminal}

@@ -6,11 +6,11 @@
 // zoom, its name and state only; off screen, no terminal; in full screen on
 // the board, back by Escape out of its terminal (CAN-6).
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import type { CanvasNode, HarnessCatalog, RightName } from "./api";
-import NodeCard, { NodesContext, type NodeView } from "./NodeCard";
+import NodeCard, { NodesContext, ZOOM_SETTLE_MS, type NodeView } from "./NodeCard";
 import NodeFullScreen from "./NodeFullScreen";
 import { formToSend } from "./nodes";
 import { FakeApi } from "./test/fakeApi";
@@ -302,26 +302,34 @@ describe("a node of the canvas", () => {
     }
   });
 
-  it("follows a change of the canvas zoom while its terminal lives, rounded to the hundredth", async () => {
+  it("takes a new canvas zoom in its terminal's font once the zoom settles, not at each step", async () => {
     const api = new FakeApi();
     const node = api.addNode("c1");
     await api.startNode(node.id, {});
     const { rerender } = render(<Card api={api} id={node.id} view={{ zoom: 1, compact: false, onScreen: true }} />);
-    expect(screen.getByTestId("session-terminal")).toHaveAttribute("data-zoom", "1");
-    rerender(<Card api={api} id={node.id} view={{ zoom: 1.5, compact: false, onScreen: true }} />);
-    expect(screen.getByTestId("session-terminal")).toHaveAttribute("data-zoom", "1.5");
-    rerender(<Card api={api} id={node.id} view={{ zoom: 0.70349, compact: false, onScreen: true }} />);
-    expect(screen.getByTestId("session-terminal")).toHaveAttribute("data-zoom", "0.7");
-    // The scale is cancelled exactly, the font and the size to the hundredth.
-    const frame = screen.getByTestId("node-terminal-frame");
-    expect(frame.style.transform).toBe(`scale(${1 / 0.70349})`);
-    expect(frame.style.width).toBe("70%");
-    // Under a hundredth, the same terminal: not fitted again.
     const terminal = screen.getByTestId("session-terminal");
-    rerender(<Card api={api} id={node.id} view={{ zoom: 0.70201, compact: false, onScreen: true }} />);
-    expect(screen.getByTestId("session-terminal")).toBe(terminal);
-    expect(terminal).toHaveAttribute("data-zoom", "0.7");
-    expect(screen.getByTestId("node-terminal-frame").style.transform).toBe(`scale(${1 / 0.70201})`);
+    expect(terminal).toHaveAttribute("data-zoom", "1");
+    vi.useFakeTimers();
+    try {
+      // A wheel gesture: the terminal keeps its font, so its session is not
+      // resized at each step; its frame still fills the card.
+      for (const zoom of [1.1, 1.25, 1.4]) {
+        rerender(<Card api={api} id={node.id} view={{ zoom, compact: false, onScreen: true }} />);
+        act(() => vi.advanceTimersByTime(ZOOM_SETTLE_MS - 50));
+      }
+      expect(screen.getByTestId("session-terminal")).toBe(terminal);
+      expect(terminal).toHaveAttribute("data-zoom", "1");
+      expect(screen.getByTestId("node-terminal-frame").style.transform).toBe("scale(1)");
+      // Settled: the font takes the zoom, the frame cancels it exactly.
+      act(() => vi.advanceTimersByTime(50));
+      expect(screen.getByTestId("session-terminal")).toHaveAttribute("data-zoom", "1.4");
+      const frame = screen.getByTestId("node-terminal-frame");
+      expect(frame.style.transform).toBe(`scale(${1 / 1.4})`);
+      expect(frame.style.width).toBe("140%");
+      expect(frame.style.getPropertyValue("--pdo-node-zoom")).toBe("1.4");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("holds no terminal off screen, its session going on", async () => {

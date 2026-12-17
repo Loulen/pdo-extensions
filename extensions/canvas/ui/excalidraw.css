@@ -75,6 +75,13 @@
   zoom: 1;
 }
 
+/* Its bar, back at the card's zoom (ACD-413): the card's frame cancels
+   Excalidraw's scale for xterm's sake (NodeCard.tsx, `--pdo-node-zoom`); the
+   bar scales with the rest of the card. Full screen sets no zoom: 1. */
+.pdo-canvas-board .pdo-node-terminal .ri-term-bar {
+  zoom: var(--pdo-node-zoom, 1);
+}
+
 /* The Agent and Terminal tools, among Excalidraw's own (NodeTools.tsx): the
    slot lays them in the bar's flow; a tool one may not use stays visible,
    greyed. */

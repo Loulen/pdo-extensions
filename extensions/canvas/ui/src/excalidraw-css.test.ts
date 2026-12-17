@@ -77,4 +77,22 @@ describe("Excalidraw in PDO's surfaces", () => {
     expect(getComputedStyle(document.getElementById("out")!).zoom).toBe("0.8333");
     expect(SHEET).not.toMatch(/(^|[},])\s*\.pdo-unzoom\s*[{,]/m);
   });
+
+  // ACD-413: the card's frame cancels Excalidraw's scale for xterm; the
+  // terminal's bar takes the card's zoom back, and stays at 1 in full screen.
+  it("scales a node terminal's bar with the card", () => {
+    document.body.innerHTML = `
+      <div class="pdo-canvas-board">
+        <div class="pdo-node-terminal"><div style="--pdo-node-zoom: 1.5"><div class="ri-term-bar" id="card"></div></div></div>
+        <div class="pdo-node-terminal"><div class="ri-term-bar" id="full"></div></div>
+      </div>`;
+    // jsdom does not resolve `var()`: the bar's zoom is the card's variable,
+    // which reaches it from the frame, and none in full screen (1).
+    const card = getComputedStyle(document.getElementById("card")!);
+    expect(card.zoom).toBe("var(--pdo-node-zoom, 1)");
+    expect(card.getPropertyValue("--pdo-node-zoom").trim()).toBe("1.5");
+    const full = getComputedStyle(document.getElementById("full")!);
+    expect(full.zoom).toBe("var(--pdo-node-zoom, 1)");
+    expect(full.getPropertyValue("--pdo-node-zoom")).toBe("");
+  });
 });
