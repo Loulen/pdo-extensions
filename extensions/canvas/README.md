@@ -34,7 +34,7 @@ an external service.
 
 ### Boards by Project
 
-A full-window page, opened by the Canvas icon of the top bar: a sidebar of Canvases grouped by Project, a Trash, and Excalidraw 0.18 (export, import of `.excalidraw`, Mermaid, images).
+A full-window page, opened by the Canvas icon of the top bar: a sidebar of Canvases grouped by Project, a Trash, and Excalidraw 0.18 (export, import of `.excalidraw`, Mermaid, images). The icon reopens the last Canvas this browser showed; a deep link wins.
 
 [Docs →](docs/cli.md)
 

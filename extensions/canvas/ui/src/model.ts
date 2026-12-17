@@ -105,6 +105,28 @@ export function pathOf(screen: Screen): string {
   }
 }
 
+/**
+ * The screen the page opens on: its path's, or, opened from its icon (no
+ * path), the last Canvas this browser showed, still to be checked against the
+ * list (`restoring`). The restore does not write the address: `navigate`
+ * pushes an entry of history, and « Back » would land on the bare page.
+ */
+export function initialScreen(path: string, last: string | null): { screen: Screen; restoring: string | null } {
+  const screen = screenOf(path);
+  if (screen.kind === "home" && last) return { screen: { kind: "canvas", id: last }, restoring: last };
+  return { screen, restoring: null };
+}
+
+/**
+ * What a restore of `restoring` becomes once the list is read (`null` until
+ * then): the Canvas if listed, else (gone, or in the Trash, which the list
+ * leaves out) the home, silently.
+ */
+export function restoredScreen(restoring: string, canvases: Canvas[] | null): Screen | null {
+  if (canvases === null) return null;
+  return canvases.some((c) => c.id === restoring) ? { kind: "canvas", id: restoring } : { kind: "home" };
+}
+
 /** The full deep link of `path`, to copy: `<origin>/#/ext/canvas/topbar/end/<path>`. */
 export function deepLink(path: string, origin: string = window.location.origin): string {
   return `${origin}/#/ext/canvas/topbar/end/${path}`;
