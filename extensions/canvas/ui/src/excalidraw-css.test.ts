@@ -62,4 +62,19 @@ describe("Excalidraw in PDO's surfaces", () => {
     expect(getComputedStyle(board).getPropertyValue("--color-primary").trim()).toBe("var(--primary)");
     expect(getComputedStyle(page.querySelector(".default-sidebar-trigger")!).display).toBe("none");
   });
+
+  // ACD-413: the board already cancels the core's UI scale (Board.tsx); the core's
+  // unzoom of its terminal would cancel it a second time, and xterm would select
+  // rows away from the pointer.
+  it("leaves a node's terminal out of the core's unzoom inside the board, and only there", () => {
+    const unzoom = document.createElement("style");
+    unzoom.textContent = ".pdo-unzoom { zoom: 0.8333; }";
+    document.head.prepend(unzoom);
+    document.body.innerHTML = `
+      <div class="pdo-canvas-board"><div class="pdo-node-terminal"><div class="ri-term-screen pdo-unzoom" id="in"></div></div></div>
+      <div class="pdo-node-terminal"><div class="pdo-unzoom" id="out"></div></div>`;
+    expect(getComputedStyle(document.getElementById("in")!).zoom).toBe("1");
+    expect(getComputedStyle(document.getElementById("out")!).zoom).toBe("0.8333");
+    expect(SHEET).not.toMatch(/(^|[},])\s*\.pdo-unzoom\s*[{,]/m);
+  });
 });

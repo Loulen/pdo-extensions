@@ -67,6 +67,14 @@
   pointer-events: auto;
 }
 
+/* A node's terminal, in the board, out of the core's unzoom (ACD-413): the
+   board already cancels the core's UI scale (Board.tsx), and xterm maps the
+   pointer to a row from its visual rect; cancelled twice, a drag selects rows
+   above the pointer. The core's font already carries the UI scale. */
+.pdo-canvas-board .pdo-node-terminal .pdo-unzoom {
+  zoom: 1;
+}
+
 /* The Agent and Terminal tools, among Excalidraw's own (NodeTools.tsx): the
    slot lays them in the bar's flow; a tool one may not use stays visible,
    greyed. */

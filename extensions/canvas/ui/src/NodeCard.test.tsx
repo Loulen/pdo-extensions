@@ -283,6 +283,47 @@ describe("a node of the canvas", () => {
     expect(screen.queryByTestId("node-compact")).not.toBeInTheDocument();
   });
 
+  // ACD-413: xterm maps the pointer to a row from its visual rect and its unscaled
+  // cells. Excalidraw scales the node by its zoom: the terminal cancels that scale
+  // and carries the zoom in its font instead, so a drag selects the row under the pointer.
+  it("cancels the canvas zoom around its terminal and carries it in the terminal's font", async () => {
+    const api = new FakeApi();
+    const node = api.addNode("c1");
+    await api.startNode(node.id, {});
+    for (const zoom of [0.7, 1.5]) {
+      const { unmount } = render(<Card api={api} id={node.id} view={{ zoom, compact: false, onScreen: true }} />);
+      expect(screen.getByTestId("session-terminal")).toHaveAttribute("data-zoom", String(zoom));
+      const frame = screen.getByTestId("node-terminal-frame");
+      expect(frame.style.transform).toBe(`scale(${1 / zoom})`);
+      expect(frame.style.transformOrigin).toBe("0 0");
+      expect(frame.style.width).toBe(`${zoom * 100}%`);
+      expect(frame.style.height).toBe(`${zoom * 100}%`);
+      unmount();
+    }
+  });
+
+  it("follows a change of the canvas zoom while its terminal lives, rounded to the hundredth", async () => {
+    const api = new FakeApi();
+    const node = api.addNode("c1");
+    await api.startNode(node.id, {});
+    const { rerender } = render(<Card api={api} id={node.id} view={{ zoom: 1, compact: false, onScreen: true }} />);
+    expect(screen.getByTestId("session-terminal")).toHaveAttribute("data-zoom", "1");
+    rerender(<Card api={api} id={node.id} view={{ zoom: 1.5, compact: false, onScreen: true }} />);
+    expect(screen.getByTestId("session-terminal")).toHaveAttribute("data-zoom", "1.5");
+    rerender(<Card api={api} id={node.id} view={{ zoom: 0.70349, compact: false, onScreen: true }} />);
+    expect(screen.getByTestId("session-terminal")).toHaveAttribute("data-zoom", "0.7");
+    // The scale is cancelled exactly, the font and the size to the hundredth.
+    const frame = screen.getByTestId("node-terminal-frame");
+    expect(frame.style.transform).toBe(`scale(${1 / 0.70349})`);
+    expect(frame.style.width).toBe("70%");
+    // Under a hundredth, the same terminal: not fitted again.
+    const terminal = screen.getByTestId("session-terminal");
+    rerender(<Card api={api} id={node.id} view={{ zoom: 0.70201, compact: false, onScreen: true }} />);
+    expect(screen.getByTestId("session-terminal")).toBe(terminal);
+    expect(terminal).toHaveAttribute("data-zoom", "0.7");
+    expect(screen.getByTestId("node-terminal-frame").style.transform).toBe(`scale(${1 / 0.70201})`);
+  });
+
   it("holds no terminal off screen, its session going on", async () => {
     const api = new FakeApi();
     const node = api.addNode("c1");
@@ -308,6 +349,8 @@ describe("a node of the canvas", () => {
     const view = screen.getByTestId("node-full-screen-view");
     expect(within(view).getByTestId("session-terminal")).toHaveAttribute("data-session", `pdo-hosted-${node.id}`);
     expect(screen.getAllByTestId("session-terminal")).toHaveLength(1);
+    // Not under Excalidraw's scale: no zoom imposed on its terminal.
+    expect(within(view).getByTestId("session-terminal")).toHaveAttribute("data-zoom", "1");
     expect(screen.getByTestId("node-in-full-screen")).toHaveTextContent("Open in full screen");
     expect(within(view).getByTestId("node-full-screen-hint")).toHaveTextContent(
       "Escback to the canvas · the session keeps running",
