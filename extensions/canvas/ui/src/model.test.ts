@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Project } from "./api";
-import { dataUrlToBytes, groupCanvases, pathOf, screenOf, timeAgo } from "./model";
+import { dataUrlToBytes, groupCanvases, initialScreen, pathOf, restoredScreen, screenOf, timeAgo } from "./model";
 import { FakeApi } from "./test/fakeApi";
 
 const projects: Project[] = [
@@ -61,5 +61,28 @@ describe("the page's paths", () => {
     expect(timeAgo("2026-10-28T11:55:00Z", now)).toBe("5 min ago");
     expect(timeAgo("2026-10-28T09:00:00Z", now)).toBe("3 h ago");
     expect(timeAgo("2026-10-26T12:00:00Z", now)).toBe("2 days ago");
+  });
+});
+
+describe("the last Canvas, reopened from the icon", () => {
+  it("reopens the last Canvas when the page opens without a path", () => {
+    expect(initialScreen("", "c1")).toEqual({ screen: { kind: "canvas", id: "c1" }, restoring: "c1" });
+  });
+
+  it("lets a deep link win over the last Canvas", () => {
+    expect(initialScreen("trash", "c1")).toEqual({ screen: { kind: "trash" }, restoring: null });
+    expect(initialScreen("c2", "c1")).toEqual({ screen: { kind: "canvas", id: "c2" }, restoring: null });
+  });
+
+  it("opens the home when no Canvas is remembered", () => {
+    expect(initialScreen("", null)).toEqual({ screen: { kind: "home" }, restoring: null });
+  });
+
+  it("settles a restore once the list is read: the Canvas if listed, else the home", () => {
+    const api = new FakeApi([]);
+    const c1 = api.add("Sketch");
+    expect(restoredScreen("c1", null)).toBeNull();
+    expect(restoredScreen("c1", [c1])).toEqual({ kind: "canvas", id: "c1" });
+    expect(restoredScreen("c1", [])).toEqual({ kind: "home" });
   });
 });

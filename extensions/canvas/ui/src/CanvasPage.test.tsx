@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Project } from "./api";
@@ -447,5 +447,150 @@ describe("the canvas page", () => {
     expect(calmCount).toHaveTextContent("1");
     expect(calmCount).not.toHaveAttribute("data-awaiting");
     expect(within(screen.getByTestId(`canvas-row-${idle.id}`)).queryByTestId("canvas-active-nodes")).not.toBeInTheDocument();
+  });
+});
+
+/** A localStorage that keeps what is written (jsdom's is not reliable here). */
+function stubStorage(initial: Record<string, string> = {}) {
+  const written = new Map<string, string>(Object.entries(initial));
+  vi.stubGlobal("localStorage", {
+    getItem: (k: string) => written.get(k) ?? null,
+    setItem: (k: string, v: string) => void written.set(k, v),
+    removeItem: (k: string) => void written.delete(k),
+  });
+  return written;
+}
+
+describe("the last Canvas, reopened from the icon", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("reopens the last Canvas shown, without writing the address", async () => {
+    const written = stubStorage();
+    const api = new FakeApi(projects);
+    const canvas = api.add("Agent cockpit", "p-pdo");
+    open(api, canvas.id);
+    await screen.findByTestId("board");
+    await waitFor(() => expect(written.get("pdo-canvas-last")).toBe(canvas.id));
+
+    cleanup();
+    const { navigate } = open(api, "");
+    expect(await screen.findByTestId("board")).toHaveTextContent("board of Agent cockpit");
+    expect(screen.queryByTestId("canvas-home")).not.toBeInTheDocument();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("opens the home, silently, when the last Canvas is in the trash, and forgets it", async () => {
+    const api = new FakeApi(projects);
+    const trashed = api.add("Archived", null, { trashed_at: "2026-10-26T10:00:00.000Z" });
+    const written = stubStorage({ "pdo-canvas-last": trashed.id, "pdo-canvas-sidebar": "hidden" });
+    open(api, "");
+    expect(await screen.findByTestId("canvas-home")).toBeInTheDocument();
+    expect(screen.queryByTestId("canvas-absent")).not.toBeInTheDocument();
+    expect(written.has("pdo-canvas-last")).toBe(false);
+    expect(screen.getByTestId("canvas-sidebar")).toBeInTheDocument();
+    expect(screen.queryByTestId("canvas-sidebar-fold")).not.toBeInTheDocument();
+  });
+
+  it("opens the home, silently, when the last Canvas no longer exists, and forgets it", async () => {
+    const written = stubStorage({ "pdo-canvas-last": "c-gone" });
+    const api = new FakeApi(projects);
+    api.add("Scratchpad");
+    open(api, "");
+    expect(await screen.findByTestId("canvas-home")).toBeInTheDocument();
+    expect(screen.queryByText("This canvas no longer exists")).not.toBeInTheDocument();
+    expect(written.has("pdo-canvas-last")).toBe(false);
+  });
+
+  it("opens the home when the list cannot be read during the restore, the Canvas still remembered", async () => {
+    const api = new FakeApi(projects);
+    const canvas = api.add("Sketch");
+    const written = stubStorage({ "pdo-canvas-last": canvas.id });
+    api.canvases = async () => {
+      throw new Error("daemon unreachable");
+    };
+    open(api, "");
+    expect(await screen.findByTestId("canvas-home")).toBeInTheDocument();
+    await waitFor(() => expect(toasts.at(-1)?.text).toBe("daemon unreachable"));
+    expect(written.get("pdo-canvas-last")).toBe(canvas.id);
+  });
+
+  it("lets a deep link win, then remembers the Canvas it shows", async () => {
+    const api = new FakeApi(projects);
+    const first = api.add("First");
+    const second = api.add("Second");
+    const written = stubStorage({ "pdo-canvas-last": first.id });
+    open(api, second.id);
+    expect(await screen.findByTestId("board")).toHaveTextContent("board of Second");
+    await waitFor(() => expect(written.get("pdo-canvas-last")).toBe(second.id));
+  });
+
+  it("lets an address given during the restore win", async () => {
+    const api = new FakeApi(projects);
+    const first = api.add("First", null, { trashed_at: "2026-10-26T10:00:00.000Z" });
+    const second = api.add("Second");
+    stubStorage({ "pdo-canvas-last": first.id });
+    // The list is read late: the address changes before it arrives.
+    let release!: () => void;
+    const late = new Promise<void>((resolve) => (release = resolve));
+    const read = api.canvases.bind(api);
+    let calls = 0;
+    api.canvases = async () => {
+      if (calls++ === 0) await late;
+      return read();
+    };
+    const board = ({ canvas }: { canvas: { name: string } }) => <div data-testid="board">{`board of ${canvas.name}`}</div>;
+    const { rerender } = render(<CanvasPage api={api} context={{ path: "" }} navigate={vi.fn()} board={board} />);
+    rerender(<CanvasPage api={api} context={{ path: second.id }} navigate={vi.fn()} board={board} />);
+    await act(async () => release());
+    expect(await screen.findByTestId("board")).toHaveTextContent("board of Second");
+  });
+
+  it("shows the sidebar, without its chevron, when no Canvas is open, then folds it back on a Canvas", async () => {
+    const written = stubStorage({ "pdo-canvas-sidebar": "hidden" });
+    const api = new FakeApi(projects);
+    api.add("Scratchpad");
+    open(api, "");
+    await screen.findByTestId("canvas-home");
+    expect(screen.getByTestId("canvas-sidebar")).toBeInTheDocument();
+    expect(screen.queryByTestId("canvas-sidebar-fold")).not.toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByText("Scratchpad"));
+    await screen.findByTestId("board");
+    expect(screen.queryByTestId("canvas-sidebar")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show sidebar" })).toBeInTheDocument();
+    expect(written.get("pdo-canvas-sidebar")).toBe("hidden");
+  });
+
+  it("shows the sidebar when the open Canvas goes to the trash elsewhere, but the Trash keeps it folded", async () => {
+    stubStorage({ "pdo-canvas-sidebar": "hidden" });
+    const api = new FakeApi(projects);
+    const canvas = api.add("Sketch");
+    open(api, canvas.id);
+    await screen.findByTestId("board");
+    expect(screen.queryByTestId("canvas-sidebar")).not.toBeInTheDocument();
+    const events = api.eventSockets[0];
+    events.to("ouvert");
+    await api.moveToTrash(canvas.id);
+    events.deliver({ type: "canvas_trashed", canvas_id: canvas.id });
+    expect(await screen.findByText("“Sketch” is in the trash")).toBeInTheDocument();
+    expect(screen.getByTestId("canvas-sidebar")).toBeInTheDocument();
+    expect(screen.queryByTestId("canvas-sidebar-fold")).not.toBeInTheDocument();
+
+    cleanup();
+    open(api, "trash");
+    await screen.findByTestId(`canvas-trash-${canvas.id}`);
+    expect(screen.queryByTestId("canvas-sidebar")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show sidebar" })).toBeInTheDocument();
+  });
+
+  it("shows the sidebar on a linked Canvas in the trash", async () => {
+    stubStorage({ "pdo-canvas-sidebar": "hidden" });
+    const api = new FakeApi(projects);
+    const trashed = api.add("Archived", null, { trashed_at: "2026-10-26T10:00:00.000Z" });
+    open(api, trashed.id);
+    expect(await screen.findByText("“Archived” is in the trash")).toBeInTheDocument();
+    expect(screen.getByTestId("canvas-sidebar")).toBeInTheDocument();
+    expect(screen.queryByTestId("canvas-sidebar-fold")).not.toBeInTheDocument();
   });
 });

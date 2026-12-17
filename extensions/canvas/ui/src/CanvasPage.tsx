@@ -3,12 +3,13 @@
 // (icon, title, breadcrumb, actions, ✕, Escape); canvas puts its breadcrumb
 // (Projet › Canvas) and « Copy link » there, then its sidebar and the Canvas
 // open, or the Trash. Its deep link: `#/ext/canvas/topbar/end/<canvas id>`,
-// `…/trash`.
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+// `…/trash`. Opened from its icon (no path), it reopens the last Canvas this
+// browser showed; with no Canvas open, its sidebar always shows.
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Copy, NotebookPen, RotateCcw } from "lucide-react";
 import { Button, ConfirmDialog, IconButton, Tooltip, copyToClipboard, toast } from "@pdo/extension-ui";
 import { ApiError, httpApi, refusalOf, type Api, type Canvas, type CanvasNode, type Project } from "./api";
-import { deepLink, groupCanvases, pathOf, screenOf, type Screen } from "./model";
+import { deepLink, groupCanvases, initialScreen, pathOf, restoredScreen, screenOf, type Screen } from "./model";
 import { flushBoard } from "./flush";
 import Sidebar from "./Sidebar";
 import { cn } from "./cn";
@@ -50,6 +51,9 @@ export interface CanvasPageProps {
 /** Where this browser remembers the sidebar hidden. */
 const SIDEBAR_KEY = "pdo-canvas-sidebar";
 
+/** Where this browser remembers the last Canvas it showed. */
+export const LAST_CANVAS_KEY = "pdo-canvas-last";
+
 /** The browser's localStorage, when it is usable. */
 function storage(): Storage | null {
   try {
@@ -59,24 +63,43 @@ function storage(): Storage | null {
   }
 }
 
+/** Reaches the storage: full or refused, the memory is silently off. */
+function safely<T>(use: (s: Storage) => T): T | null {
+  try {
+    const s = storage();
+    return s ? use(s) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The last Canvas this browser showed. */
+const lastCanvas = () => safely((s) => s.getItem(LAST_CANVAS_KEY));
+const rememberLastCanvas = (id: string) => void safely((s) => s.setItem(LAST_CANVAS_KEY, id));
+const forgetLastCanvas = () => void safely((s) => s.removeItem(LAST_CANVAS_KEY));
+
 const message = (e: unknown) => (e instanceof ApiError || e instanceof Error ? e.message : String(e));
 
 export default function CanvasPage({ context, navigate, shell, api = httpApi, board }: CanvasPageProps) {
   const [canvases, setCanvases] = useState<Canvas[] | null>(null);
   const [trash, setTrash] = useState<Canvas[] | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
-  const [screen, setScreen] = useState<Screen>(() => screenOf(context?.path ?? ""));
+  const [initial] = useState(() =>
+    initialScreen(context?.path ?? "", lastCanvas()),
+  );
+  const [screen, setScreen] = useState<Screen>(initial.screen);
+  /** The last Canvas, reopened from the icon, until the list says it is still there. */
+  const [restoring, setRestoring] = useState<string | null>(initial.restoring);
   /** The Canvas open, read on its own: a Canvas of the Trash, or one gone. */
   const [opened, setOpened] = useState<Canvas | null | "missing">(null);
   const [creating, setCreating] = useState<{ project: string | null } | null>(null);
   /** A Canvas to move to the Trash once its active nodes are confirmed. */
   const [trashing, setTrashing] = useState<{ canvas: Canvas; nodes: CanvasNode[] } | null>(null);
   /** Whether the sidebar shows: folded by its chevron, remembered by this browser. */
-  const [sidebar, setSidebar] = useState(() => storage()?.getItem(SIDEBAR_KEY) !== "hidden");
+  const [sidebar, setSidebar] = useState(() => safely((s) => s.getItem(SIDEBAR_KEY)) !== "hidden");
   const toggleSidebar = useCallback(() => {
     setSidebar((shown) => {
-      if (shown) storage()?.setItem(SIDEBAR_KEY, "hidden");
-      else storage()?.removeItem(SIDEBAR_KEY);
+      safely((s) => (shown ? s.setItem(SIDEBAR_KEY, "hidden") : s.removeItem(SIDEBAR_KEY)));
       return !shown;
     });
   }, []);
@@ -123,8 +146,13 @@ export default function CanvasPage({ context, navigate, shell, api = httpApi, bo
     setProjects(core);
   }, [api]);
 
+  /** The first reading of the lists failed. */
+  const [listFailed, setListFailed] = useState(false);
   useEffect(() => {
-    void load().catch(fail);
+    void load().catch((e) => {
+      setListFailed(true);
+      fail(e);
+    });
   }, [load, fail]);
 
   // The lists follow the changes of the Canvases, wherever they come from
@@ -169,17 +197,45 @@ export default function CanvasPage({ context, navigate, shell, api = httpApi, bo
 
   // The address follows the screen, and the screen the address (a deep link,
   // « Back »).
+  // Only a change of the address: at mount, the screen is already the
+  // address's, or the last Canvas reopened.
   const path = context?.path ?? "";
+  const shownPath = useRef(path);
   useEffect(() => {
+    if (shownPath.current === path) return;
+    shownPath.current = path;
+    setRestoring(null);
     setScreen(screenOf(path));
   }, [path]);
   const show = useCallback(
     (next: Screen) => {
+      // What the operator opens wins over a restore still waiting for the list.
+      setRestoring(null);
+      shownPath.current = pathOf(next);
       setScreen(next);
       navigate?.(pathOf(next));
     },
     [navigate],
   );
+
+  // The last Canvas reopened: kept if listed, else (gone, or in the Trash) the
+  // home, silently, and forgotten. The list unread, the restore gives up for
+  // the home, the Canvas still remembered.
+  useEffect(() => {
+    if (!restoring) return;
+    if (listFailed && canvases === null) {
+      setScreen({ kind: "home" });
+      setRestoring(null);
+      return;
+    }
+    const settled = restoredScreen(restoring, canvases);
+    if (!settled) return;
+    if (settled.kind === "home") {
+      forgetLastCanvas();
+      setScreen(settled);
+    }
+    setRestoring(null);
+  }, [restoring, canvases, listFailed]);
 
   // The Canvas open: from the list, or read on its own (a deep link to a
   // Canvas of the Trash, or one that no longer exists).
@@ -187,7 +243,7 @@ export default function CanvasPage({ context, navigate, shell, api = httpApi, bo
   const listed = openId ? (canvases?.find((c) => c.id === openId) ?? null) : null;
   useEffect(() => {
     setOpened(null);
-    if (!openId || listed || canvases === null) return;
+    if (!openId || listed || canvases === null || restoring) return;
     let live = true;
     api.canvas(openId).then(
       (c) => live && setOpened(c),
@@ -196,8 +252,20 @@ export default function CanvasPage({ context, navigate, shell, api = httpApi, bo
     return () => {
       live = false;
     };
-  }, [api, openId, listed, canvases]);
+  }, [api, openId, listed, canvases, restoring]);
   const current = listed ?? (opened && opened !== "missing" ? opened : null);
+  const boardShown = !!current && !current.trashed_at;
+
+  // The Canvas whose board shows is the one the icon reopens next time.
+  const shownId = boardShown ? current.id : null;
+  useEffect(() => {
+    if (shownId) rememberLastCanvas(shownId);
+  }, [shownId]);
+
+  // No Canvas open (the home, a Canvas in the Trash or gone): the sidebar is
+  // the way to one, so it shows, without its chevron; the folded state stays
+  // remembered for the next Canvas. The Trash keeps it.
+  const noCanvas = screen.kind === "home" || (screen.kind === "canvas" && (!!current?.trashed_at || opened === "missing"));
 
   // The core's header: the breadcrumb Projet › Canvas, and « Copy link ».
   const crumbs = useMemo(() => {
@@ -302,7 +370,7 @@ export default function CanvasPage({ context, navigate, shell, api = httpApi, bo
 
   return (
     <div className="pdo-canvas relative flex h-full min-h-0 w-full min-w-0 flex-1 bg-surface-0" data-testid="canvas-page">
-      {sidebar && <Sidebar
+      {(sidebar || noCanvas) && <Sidebar
         groups={groups}
         projects={projects}
         activeId={openId}
@@ -320,11 +388,11 @@ export default function CanvasPage({ context, navigate, shell, api = httpApi, bo
         onCopyLink={copyLink}
         onTrash={askToTrash}
       />}
-      <SidebarFold shown={sidebar} onToggle={toggleSidebar} />
+      {!noCanvas && <SidebarFold shown={sidebar} onToggle={toggleSidebar} />}
       <main className="relative flex min-h-0 min-w-0 flex-1 flex-col" aria-label="Canvas">
         {screen.kind === "trash" ? (
           <Trash canvases={trash} onRestore={restore} onPurge={purge} />
-        ) : current && !current.trashed_at ? (
+        ) : current && boardShown ? (
           <Suspense fallback={<Loading />}>
             {/* One board per Canvas: switching remounts it, its scene with it. */}
             <BoardSlot key={current.id}>{renderBoard({
