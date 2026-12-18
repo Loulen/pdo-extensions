@@ -61,10 +61,27 @@ export interface NodeView {
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/** What the caller may do on the nodes' Canvas, and why not. */
+export type NodeRights = Pick<NodesContext, "canWrite" | "canOpenTerminal" | "canChooseFolder" | "refusals">;
+
 /** Why the caller may not use `right` on the nodes' Canvas; `undefined` when it may. */
-export function refusalIn(context: NodesContext, right: "write" | "open_terminal" | "choose_folder"): string | undefined {
+export function refusalIn(context: NodeRights, right: "write" | "open_terminal" | "choose_folder"): string | undefined {
   const allowed = { write: context.canWrite, open_terminal: context.canOpenTerminal, choose_folder: context.canChooseFolder }[right];
   return allowed ? undefined : (context.refusals?.[right] ?? GENERIC_REFUSAL);
+}
+
+/**
+ * Why the caller may not pilot `node`, `undefined` when it may: draw on the
+ * Canvas, then, for a Terminal or a folder of someone's choice, run on the
+ * machine beyond what the caller may open. The daemon guards its session,
+ * its name and its Element with it.
+ */
+export function pilotRefusal(context: NodeRights, node: Pick<CanvasNode, "kind" | "folder">): string | undefined {
+  return (
+    refusalIn(context, "write") ??
+    (node.kind === "terminal" ? refusalIn(context, "open_terminal") : undefined) ??
+    (node.folder !== null ? refusalIn(context, "choose_folder") : undefined)
+  );
 }
 
 /**
@@ -91,19 +108,16 @@ export function useNodeGestures(context: NodesContext, node: CanvasNode) {
   // its terminal (it acts with the rights of who started it). The daemon
   // refuses the start; the terminal is not shown.
   const writeRefusal = refusalIn(context, "write");
-  const driveRefusal =
-    writeRefusal ??
-    (node.kind === "terminal" ? refusalIn(context, "open_terminal") : undefined) ??
-    (node.folder !== null ? refusalIn(context, "choose_folder") : undefined);
+  const driveRefusal = pilotRefusal(context, node);
   const canDrive = driveRefusal === undefined;
   const live = isActive(node.state) && node.session !== null;
   return {
     busy,
     error,
     canDrive,
-    /** Why the caller may not draw on the Canvas: rename. */
+    /** Why the caller may not draw on the Canvas. */
     writeRefusal,
-    /** Why the caller may not run this node: Start, Terminate, Relaunch, its terminal. */
+    /** Why the caller may not run this node: Start, rename, Terminate, Relaunch, its terminal. */
     driveRefusal,
     live,
     /** Its terminal shows: live, and the caller may drive it or only reads. */

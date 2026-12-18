@@ -747,7 +747,8 @@ impl App {
     /// only when it wins over the stored copy, and the background when given.
     /// `origin`: the live session of the sender, which the relay skips. A
     /// node whose Element left the scene (the browser asked first) has its
-    /// session terminated; its Element restored, it is back ended.
+    /// session terminated; its Element restored, it is back ended. Deleting
+    /// the Element of a node `actor` may not open refuses the whole save.
     pub async fn save_scene(
         &self,
         actor: &Actor,
@@ -768,6 +769,7 @@ impl App {
         let background = background
             .map(|b| b.trim().to_string())
             .filter(|b| !b.is_empty() && b.len() <= 64);
+        self.authorize_deleting(actor, &canvas, &incoming)?;
         let deleting = self.nodes_being_deleted(id, &incoming)?;
         let outcome = self.store.save_scene(id, incoming, background, &now())?;
         if outcome.changed {
@@ -803,6 +805,35 @@ impl App {
             .filter(|e| deleting.contains(e.id.as_str()))
             .map(|e| e.id)
             .collect())
+    }
+
+    /// Whether `actor` passes the Garde de pilotage of every node a save of
+    /// `canvas` takes off the scene: an Element the scene shows it by (as
+    /// stored, whatever the save says it is) that the save deletes or turns
+    /// into anything else. Who may not open a node does not take it off the
+    /// scene either, so the whole save is refused rather than part of it kept.
+    fn authorize_deleting(
+        &self,
+        actor: &Actor,
+        canvas: &Canvas,
+        incoming: &[Element],
+    ) -> Result<(), CanvasError> {
+        let shown: std::collections::HashMap<String, String> = self
+            .store
+            .elements(&canvas.id, false)?
+            .into_iter()
+            .filter_map(|e| shown_by(&e.data).map(|node| (e.id.clone(), node.to_string())))
+            .collect();
+        let taken_off = incoming.iter().filter_map(|e| {
+            let node = shown.get(&e.id)?;
+            (e.deleted || shown_by(&e.data) != Some(node.as_str())).then_some(node)
+        });
+        for node in taken_off {
+            if let Some(node) = self.store.node(node)?.filter(|n| n.canvas_id == canvas.id) {
+                self.authorize_pilot(actor, &node, canvas)?;
+            }
+        }
+        Ok(())
     }
 
     /// The nodes whose Element (among `deleting`) a save deleted, and that

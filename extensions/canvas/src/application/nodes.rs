@@ -721,6 +721,10 @@ impl App {
                 self.authorize_machine(actor, &canvas, NodeKind::Agent, folder.as_deref())?;
             }
         }
+        if name.as_ref().is_some_and(|name| *name != node.name) {
+            // A node that acts with its starter's Droits is theirs to name.
+            self.authorize_pilot(actor, &node, &canvas)?;
+        }
         if let Some(config) = &config {
             // What a node runs is who may open it to say.
             self.authorize_pilot(actor, &node, &canvas)?;

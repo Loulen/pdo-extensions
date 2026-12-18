@@ -2,8 +2,8 @@
 //! `canvas/machine` (a Terminal, a node in a folder of one's choice) opens its
 //! Session hébergée guarded by that named action, so the core lets only who
 //! may open it drive its terminal. Canvas's own gestures on such a node
-//! (terminate, end it with its Element or its Canvas, configure it, send to
-//! it) take the same check. A core that drops the guard is refused; a
+//! (terminate, end it with its Element or its Canvas, delete its Element,
+//! rename or configure it, send to it) take the same check. A core that drops the guard is refused; a
 //! session opened unguarded before is reopened guarded at its relaunch.
 
 mod common;
@@ -201,15 +201,78 @@ fn node_element(id: &str, node: &str, version: i64, deleted: bool) -> Value {
 }
 
 #[tokio::test]
-async fn deleting_the_element_of_a_guarded_node_leaves_it_running_for_a_developer() {
+async fn a_developer_cannot_delete_the_element_of_a_guarded_node() {
     let t = team().await;
     let shell = started(&t.max, &t.canvas, json!({ "kind": "terminal" })).await;
+    // Not started yet, it is the Maintainer's all the same.
+    let idle = pose(&t.max, &t.canvas, json!({ "kind": "terminal" })).await;
     let scene = format!("/ext/canvas/v1/canvases/{}/scene", t.canvas);
     let (status, _) = t
         .max
         .post(
             &scene,
-            json!({ "elements": [node_element("e1", &shell, 1, false)] }),
+            json!({ "elements": [
+                node_element("e1", &shell, 1, false),
+                node_element("e2", &idle, 1, false),
+                common::element("r1", "rectangle", 1, 1, "a2"),
+            ] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    for (element, node) in [("e1", &shell), ("e2", &idle)] {
+        let (status, refused) = t
+            .dana
+            .post(
+                &scene,
+                json!({ "elements": [
+                    node_element(element, node, 2, true),
+                    common::element("r1", "rectangle", 2, 1, "a2"),
+                ] }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+        assert_eq!(refused["error"], "operation_refused");
+    }
+    // Nor by turning it into something else: the scene's copy says which node it shows.
+    let mut rectangle = common::element("e1", "rectangle", 9, 1, "a0");
+    rectangle["isDeleted"] = json!(true);
+    let mut relinked = node_element("e1", &shell, 9, false);
+    relinked["link"] = json!("");
+    for forged in [rectangle, relinked] {
+        let (status, refused) = t.dana.post(&scene, json!({ "elements": [forged] })).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    }
+    // The whole save is refused: nothing of it is kept.
+    let (_, kept) = t.max.get(&scene).await;
+    let elements = kept["elements"].as_array().unwrap();
+    assert_eq!(elements.len(), 3, "{kept}");
+    assert!(elements.iter().all(|e| e["version"] == 1), "{kept}");
+    assert_eq!(t.host.session(&shell).unwrap().state, HostedState::Running);
+    // Max deletes them.
+    let (status, saved) = t
+        .max
+        .post(
+            &scene,
+            json!({ "elements": [
+                node_element("e1", &shell, 2, true),
+                node_element("e2", &idle, 2, true),
+            ] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(t.host.session(&shell).unwrap().state, HostedState::Ended);
+}
+
+#[tokio::test]
+async fn a_developer_deletes_the_element_of_a_default_folder_agent() {
+    let t = team().await;
+    let agent = pose(&t.max, &t.canvas, json!({ "kind": "agent" })).await;
+    let scene = format!("/ext/canvas/v1/canvases/{}/scene", t.canvas);
+    let (status, _) = t
+        .max
+        .post(
+            &scene,
+            json!({ "elements": [node_element("e1", &agent, 1, false)] }),
         )
         .await;
     assert_eq!(status, StatusCode::OK);
@@ -217,11 +280,10 @@ async fn deleting_the_element_of_a_guarded_node_leaves_it_running_for_a_develope
         .dana
         .post(
             &scene,
-            json!({ "elements": [node_element("e1", &shell, 2, true)] }),
+            json!({ "elements": [node_element("e1", &agent, 2, true)] }),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{saved}");
-    assert_eq!(t.host.session(&shell).unwrap().state, HostedState::Running);
 }
 
 #[tokio::test]
@@ -239,12 +301,38 @@ async fn a_developer_cannot_configure_a_chosen_folder_agent() {
     assert_eq!(refused["error"], "operation_refused");
     let held = t.host.session(&agent).unwrap();
     assert_eq!(held.config.model.as_deref(), Some("sonnet"));
-    // Renaming stays drawing on the Canvas.
-    let (status, _) = t.dana.patch(&uri, json!({ "name": "Ops" })).await;
-    assert_eq!(status, StatusCode::OK);
     // Max configures it.
     let (status, _) = t.max.patch(&uri, json!({ "model": "opus" })).await;
     assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_developer_cannot_rename_a_guarded_node() {
+    let t = team().await;
+    let shell = pose(
+        &t.max,
+        &t.canvas,
+        json!({ "kind": "terminal", "name": "Ops" }),
+    )
+    .await;
+    let uri = format!("/ext/canvas/v1/nodes/{shell}");
+    let (status, refused) = t.dana.patch(&uri, json!({ "name": "hacked" })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert_eq!(refused["error"], "operation_refused");
+    let (_, node) = t.max.get(&uri).await;
+    assert_eq!(node["name"], "Ops");
+    // Max renames it; Dana renames an Agent of the default folder.
+    let (status, _) = t.max.patch(&uri, json!({ "name": "Shell" })).await;
+    assert_eq!(status, StatusCode::OK);
+    let agent = pose(&t.max, &t.canvas, json!({ "kind": "agent" })).await;
+    let (status, renamed) = t
+        .dana
+        .patch(
+            &format!("/ext/canvas/v1/nodes/{agent}"),
+            json!({ "name": "Mine" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{renamed}");
 }
 
 /// The 8 bytes every PNG starts with, then a few more.
