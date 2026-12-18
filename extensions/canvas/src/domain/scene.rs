@@ -17,6 +17,12 @@ pub const DEFAULT_BACKGROUND: &str = "#ffffff";
 /// The largest file (an image) a Canvas takes, in bytes.
 pub const FILE_MAX: usize = 25 * 1024 * 1024;
 
+/// The highest `version` an Element arrives with: the largest integer a
+/// browser counts exactly (`Number.MAX_SAFE_INTEGER`). Past it, Excalidraw's
+/// reconciliation no longer tells versions apart, and the daemon could not
+/// put a copy above it.
+pub const MAX_VERSION: i64 = (1 << 53) - 1;
+
 /// What makes an Element unreadable.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SceneError(pub String);
@@ -74,6 +80,19 @@ impl Element {
             deleted,
             data,
         })
+    }
+
+    /// An Element a client sends: readable as by [`Element::from_json`], with
+    /// a `version` of at most [`MAX_VERSION`].
+    pub fn from_sent(data: Value) -> Result<Self, SceneError> {
+        let element = Self::from_json(data)?;
+        if element.version > MAX_VERSION {
+            return Err(SceneError(format!(
+                "element `{}` has a `version` above {MAX_VERSION}",
+                element.id
+            )));
+        }
+        Ok(element)
     }
 
     /// Whether this copy replaces `stored` (the copy the daemon holds, if
@@ -140,6 +159,23 @@ mod tests {
         assert_eq!(e.data["text"], "hello");
         assert!(Element::from_json(json!({ "version": 1, "versionNonce": 1 })).is_err());
         assert!(Element::from_json(json!({ "id": "x", "versionNonce": 1 })).is_err());
+    }
+
+    #[test]
+    fn a_sent_element_keeps_its_version_within_what_a_browser_counts() {
+        let sent = |version: i64| {
+            Element::from_sent(json!({
+                "id": "e1", "type": "rectangle", "version": version, "versionNonce": 1,
+            }))
+        };
+        assert_eq!(sent(MAX_VERSION).unwrap().version, MAX_VERSION);
+        assert!(sent(MAX_VERSION + 1).is_err());
+        assert!(sent(i64::MAX).is_err());
+        // What the daemon already holds still reads.
+        assert!(Element::from_json(json!({
+            "id": "e1", "version": MAX_VERSION + 1, "versionNonce": 1,
+        }))
+        .is_ok());
     }
 
     #[test]

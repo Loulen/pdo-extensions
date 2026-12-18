@@ -431,6 +431,41 @@ async fn a_developer_never_brings_back_the_deleted_element_of_a_guarded_node() {
         )
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    // A version past what a browser counts is refused, with nothing changed;
+    // the highest it counts still goes through, held one above.
+    let (status, _) = t
+        .max
+        .post(
+            &scene,
+            json!({ "elements": [node_element("e1", &shell, 90, true)] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, refused) = t
+        .dana
+        .post(
+            &scene,
+            json!({ "elements": [node_element("e1", &shell, i64::MAX, false)] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    let max_safe = (1_i64 << 53) - 1;
+    let (status, saved) = t
+        .dana
+        .post(
+            &scene,
+            json!({ "elements": [node_element("e1", &shell, max_safe, false)] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(
+        (
+            &saved["stale"][0]["version"],
+            &saved["stale"][0]["isDeleted"]
+        ),
+        (&json!(max_safe + 1), &json!(true)),
+        "{saved}"
+    );
 }
 
 #[tokio::test]

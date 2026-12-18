@@ -765,7 +765,7 @@ impl App {
         Self::active(&canvas)?;
         let incoming = elements
             .into_iter()
-            .map(Element::from_json)
+            .map(Element::from_sent)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| CanvasError::Invalid(e.0))?;
         let background = background
@@ -882,7 +882,11 @@ impl App {
             if self.may_pilot(actor, &node, canvas) {
                 continue;
             }
-            let version = sent.max(held.get(&deleted.id).map_or(0, |h| h.version)) + 1;
+            // `from_sent` keeps `sent` under 2^53; saturating keeps a copy
+            // the daemon itself holds from overflowing all the same.
+            let version = sent
+                .max(held.get(&deleted.id).map_or(0, |h| h.version))
+                .saturating_add(1);
             let mut data = deleted.data.clone();
             data["version"] = json!(version);
             data["isDeleted"] = json!(true);

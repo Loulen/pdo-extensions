@@ -208,8 +208,9 @@ caractères simples (comme un terminal écrit un fichier qu'on y dépose). Répo
 l'enregistrement, chaque Élément remplace celui du démon s'il est plus récent : la `version` la
 plus haute gagne, à égalité le `versionNonce` le plus bas (ADR-0011). Un Élément supprimé
 (`isDeleted`) est gardé : une copie plus ancienne ne le fait pas revenir ; `?deleted=true` le rend
-aussi. Un Élément illisible refuse tout l'enregistrement (400). `scene_version` monte quand un
-enregistrement change quelque chose.
+aussi. Un Élément illisible, ou dont la `version` dépasse 2^53 - 1 (le plus grand entier qu'un
+navigateur compte exactement, `Number.MAX_SAFE_INTEGER`), refuse tout l'enregistrement (400).
+`scene_version` monte quand un enregistrement change quelque chose.
 
 `stale` : les copies du démon qui ont battu des Éléments envoyés (même version et nonce plus bas,
 ou version plus haute) ; l'envoyeur les prend à la place des siennes pour converger. Un
