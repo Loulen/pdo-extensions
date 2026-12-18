@@ -42,9 +42,9 @@ interface Placed {
 
 /**
  * Whether a click activates a node's terminal: short, unmoved, without a
- * modifier, in the central third of the node, as Excalidraw's « Click to
- * interact » reads it. Excalidraw does it for a node not yet selected only; the
- * board does it for one already selected (just posed, just started).
+ * modifier, anywhere in the node's box, off its resize handles. Excalidraw
+ * activates on a click in the central third only; the board activates on the
+ * rest of the body, the node selected or not.
  */
 export function activatedByClick(click: {
   element: Placed | null;
@@ -54,15 +54,13 @@ export function activatedByClick(click: {
   /** How long the button was held. */
   ms: number;
   modifiers: boolean;
+  /** The pointer went down on a resize handle of the selected node. */
+  resizing: boolean;
 }): boolean {
   const { element: e, at } = click;
-  if (!e || !isNodeElement(e) || click.dragged || click.ms >= 300 || click.modifiers) return false;
-  return (
-    at.x >= e.x + e.width / 3 &&
-    at.x <= e.x + (2 * e.width) / 3 &&
-    at.y >= e.y + e.height / 3 &&
-    at.y <= e.y + (2 * e.height) / 3
-  );
+  if (!e || !isNodeElement(e) || click.dragged || click.ms >= 300 || click.modifiers || click.resizing) return false;
+  // The box test keeps a node selected before, clicked elsewhere, inert.
+  return at.x >= e.x && at.x <= e.x + e.width && at.y >= e.y && at.y <= e.y + e.height;
 }
 
 /**

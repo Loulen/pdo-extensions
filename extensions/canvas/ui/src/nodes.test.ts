@@ -67,12 +67,21 @@ describe("the nodes of a canvas", () => {
     expect(harnessLine(node({ kind: "terminal" }), catalog)).toBe("shell");
   });
 
-  it("activate their terminal on a short click in their central third, selected or not", () => {
+  it("activate their terminal on a short click anywhere in their body, off a resize handle, selected or not", () => {
     const element = { type: "embeddable", link: "pdo-canvas-node:n1", x: 0, y: 0, width: 600, height: 300 };
-    const click = { element, at: { x: 300, y: 150 }, dragged: false, ms: 120, modifiers: false };
+    const click = { element, at: { x: 300, y: 150 }, dragged: false, ms: 120, modifiers: false, resizing: false };
     expect(activatedByClick(click)).toBe(true);
-    expect(activatedByClick({ ...click, at: { x: 100, y: 150 } })).toBe(false);
-    expect(activatedByClick({ ...click, at: { x: 300, y: 20 } })).toBe(false);
+    // Anywhere in the body: a corner, each edge.
+    expect(activatedByClick({ ...click, at: { x: 5, y: 5 } })).toBe(true);
+    expect(activatedByClick({ ...click, at: { x: 20, y: 280 } })).toBe(true);
+    expect(activatedByClick({ ...click, at: { x: 0, y: 150 } })).toBe(true);
+    expect(activatedByClick({ ...click, at: { x: 600, y: 150 } })).toBe(true);
+    expect(activatedByClick({ ...click, at: { x: 300, y: 300 } })).toBe(true);
+    // Outside the box: the node selected before, clicked elsewhere.
+    expect(activatedByClick({ ...click, at: { x: -10, y: 150 } })).toBe(false);
+    expect(activatedByClick({ ...click, at: { x: 300, y: 301 } })).toBe(false);
+    // A short click on a resize handle stays inert.
+    expect(activatedByClick({ ...click, at: { x: 600, y: 300 }, resizing: true })).toBe(false);
     expect(activatedByClick({ ...click, dragged: true })).toBe(false);
     expect(activatedByClick({ ...click, ms: 400 })).toBe(false);
     expect(activatedByClick({ ...click, modifiers: true })).toBe(false);
