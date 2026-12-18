@@ -40,7 +40,8 @@ fn takes_text(state: NodeState) -> bool {
 
 impl App {
     /// The running Agent nodes of every active Canvas `actor` may read, by
-    /// Canvas (the oldest first), then oldest first.
+    /// Canvas (the oldest first), then oldest first; not those whose Garde
+    /// de pilotage refuses `actor`.
     pub fn send_targets(&self, actor: &Actor) -> Result<Vec<SendTarget>, CanvasError> {
         let canvases: Vec<_> = self
             .store
@@ -53,7 +54,8 @@ impl App {
         let mut targets = Vec::new();
         for canvas in &canvases {
             for node in nodes.iter().filter(|n| n.canvas_id == canvas.id) {
-                if node.kind != NodeKind::Agent {
+                // Who may not open a node sends nothing to it.
+                if node.kind != NodeKind::Agent || !self.may_pilot(actor, node, canvas) {
                     continue;
                 }
                 let view = self.node_view(node.clone());
@@ -89,6 +91,7 @@ impl App {
                 node.name
             )));
         }
+        self.authorize_pilot(actor, &node, &canvas)?;
         if !takes_text(self.node_view(node.clone()).state) {
             return Err(CanvasError::Conflict(format!(
                 "agent `{}` is not running: start or relaunch it first",

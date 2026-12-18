@@ -5,7 +5,7 @@
   "bin": "example-extension",
   "ui": "ui.js",
   "readme": "README.md",
-  "contract": "1.0",
+  "contract": "1.5",
   "hooks": ["on_event"],
   "adds": {
     "screens": ["Example"],

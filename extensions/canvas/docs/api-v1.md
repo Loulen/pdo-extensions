@@ -9,7 +9,8 @@ code : `src/adapters/http.rs`.
 
 Erreurs : `{"error": <slug>, "message"}` avec `invalid` (400), `not_found` (404), `conflict` (409),
 `session_cap` (409, le Cap de sessions concurrentes est plein), `unavailable` (503, le core ne
-tient pas de Session hébergée), `internal` (500). Un refus de l'Hôte est celui du core : 403 `{"error": "operation_refused",
+tient pas de Session hébergée, ou il ouvre sans la Garde de pilotage une node qui en demande une :
+voir « La Garde de pilotage »), `internal` (500). Un refus de l'Hôte est celui du core : 403 `{"error": "operation_refused",
 "message", "reason", "sentence"}` ; une personne lit `sentence` (la phrase de l'extension de droits,
 sinon la phrase générique du core), jamais `reason`, la cause technique.
 
@@ -66,17 +67,42 @@ quelqu'un.
 | `GET /v1/canvases/{id}/nodes` | ses nodes, la plus ancienne d'abord | `read` |
 | `POST /v1/canvases/{id}/nodes` `{kind?, name?, folder?, harness?, model?, effort?, prompt?}` | pose une node, non démarrée (201) | `update` ; `canvas/machine` × `open_terminal` pour un Terminal, × `choose_folder` avec `folder` |
 | `GET /v1/nodes/{id}` | une node | `read` de son Canvas |
-| `PATCH /v1/nodes/{id}` `{name?, folder?, harness?, model?, effort?, prompt?}` | renomme, configure (appliqué à la prochaine relance), change le dossier tant qu'elle n'a pas démarré (409 après) | `update` ; `choose_folder` pour un dossier |
+| `PATCH /v1/nodes/{id}` `{name?, folder?, harness?, model?, effort?, prompt?}` | renomme, configure (appliqué à la prochaine relance), change le dossier tant qu'elle n'a pas démarré (409 après) | `update` ; `choose_folder` pour un dossier ; sa Garde de pilotage pour une configuration |
 | `POST /v1/nodes/{id}/start` `{…le formulaire, facultatif}` | applique le formulaire, puis démarre la node (409 si elle tourne ; relance une node terminée) | `update`, et les actions de `canvas/machine` qu'elle demande |
-| `POST /v1/nodes/{id}/terminate` | termine sa session : elle reste, terminée (409 non démarrée) | `update` |
-| `POST /v1/nodes/{id}/relaunch` | relance une node terminée (409 sinon) | `update`, et les actions de `canvas/machine` qu'elle demande |
+| `POST /v1/nodes/{id}/terminate` | termine sa session : elle reste, terminée (409 non démarrée) | `update`, et sa Garde de pilotage |
+| `POST /v1/nodes/{id}/relaunch` | relance une node terminée (409 sinon) ; une session ouverte sans la Garde de pilotage que la node demande est oubliée puis rouverte, gardée | `update`, et les actions de `canvas/machine` qu'elle demande |
 | `POST /v1/nodes/{id}/copy` `{canvas_id}` | pose sur `canvas_id` une copie de la node, non démarrée (201) | `read` de son Canvas ; sur `canvas_id`, comme la pose |
 | `GET /v1/caller/node` | la node d'où vient l'appel (son agent ou son shell), 404 d'ailleurs | `read` de son Canvas |
 | `GET /v1/counter` | le compteur de l'icône « Canvas » pour l'appelant (`PageCounter` du core) | aucune |
-| `GET /v1/send-targets` | les nodes Agent qui tournent des Canvas actifs lisibles, chacune avec `canvas_name` (voir « Envoyer à la node ») | `read` de chaque Canvas (un refus la cache) |
-| `POST /v1/nodes/{id}/send[?name=<nom>]` | une image, corps brut : gardée, son chemin déposé dans l'invite de la node, non soumis : `{path, node}` | `read` de son Canvas ; le core demande `session` × `type` |
+| `GET /v1/send-targets` | les nodes Agent qui tournent des Canvas actifs lisibles, chacune avec `canvas_name` (voir « Envoyer à la node ») | `read` de chaque Canvas, et la Garde de pilotage de chaque node (un refus la cache) |
+| `POST /v1/nodes/{id}/send[?name=<nom>]` | une image, corps brut : gardée, son chemin déposé dans l'invite de la node, non soumis : `{path, node}` | `read` de son Canvas, et sa Garde de pilotage ; le core demande `session` × `type` |
 
 Les Opérations portent le Projet du Canvas (aucun : hors Projet, le Rôle d'instance décide).
+
+### La Garde de pilotage
+
+Une node qui demande `canvas/machine` ouvre sa Session hébergée avec cette action nommée pour Garde
+de pilotage (`OpenSession::guarded_by` du core) : un Terminal, `open_terminal` (dans un dossier
+choisi aussi) ; un Agent dans un dossier choisi, `choose_folder` ; un Agent dans le dossier par
+défaut, aucune. Le core demande la garde avant tout geste qui pilote le terminal (l'ouvrir par
+`/sessions/<id>/pty`, prendre la main, y écrire, le reconfigurer, le relancer) : qui ne la passe pas
+n'en voit rien, pas même en lecture seule. Canvas demande la même garde pour ses propres gestes sur
+la node : terminer, la terminer avec son Élément ou son Canvas (refusée, la node continue et le
+Canvas reste hors de la Corbeille), la configurer, lui envoyer une image (et la liste des cibles la
+cache).
+
+- Un core plus ancien que la garde ouvre la session sans elle : canvas la termine aussitôt et
+  répond 503 `unavailable` (« update PDO »), jamais une session que tout lecteur piloterait.
+- Une session ouverte sans garde avant cette version la garde à vie, relances comprises : à sa
+  relance (ou à Start sur la node terminée), canvas l'oublie (`forget_session`) puis la rouvre,
+  gardée. Un Agent y perd la reprise de sa conversation ; si la réouverture échoue (Cap plein, par
+  exemple), la node redevient non démarrée et se démarre plus tard. Une session encore vivante reste
+  sans garde jusqu'à ce qu'on la termine. Il en va de même d'une session dont la garde ne suit plus
+  la node : le Canvas a changé de Projet depuis son ouverture.
+- Mettre le Canvas à la Corbeille demande la garde de chacune de ses nodes actives : une seule
+  refusée, aucune n'est terminée.
+- Le core ne garde pas `/sessions/<id>/terminate`, ni la lecture des métadonnées de la session
+  (`/sessions/<id>/hosted`) : ce ne sont pas des gestes de pilotage.
 
 ## Les Nodes de canvas
 

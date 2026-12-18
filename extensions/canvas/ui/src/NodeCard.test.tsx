@@ -256,8 +256,13 @@ describe("a node of the canvas", () => {
     expect(screen.queryByTestId("session-terminal")).not.toBeInTheDocument();
     expect(screen.getByTestId("node-reserved")).toHaveTextContent(REFUSALS.open_terminal!);
     expect(screen.getByTestId("node-refusal")).toHaveTextContent(REFUSALS.open_terminal!);
-    // Terminate stays (the Canvas's Écriture); Relaunch is greyed, with why.
-    expect(screen.getByRole("button", { name: "Terminate" })).not.toHaveAttribute("aria-disabled");
+    // Terminate and Relaunch are greyed, with why: the daemon refuses both
+    // to who may not open the node.
+    const terminate = screen.getByRole("button", { name: "Terminate" });
+    expect(terminate).toHaveAttribute("aria-disabled", "true");
+    fireEvent.mouseEnter(terminate);
+    expect(screen.getByRole("tooltip")).toHaveTextContent(REFUSALS.open_terminal!);
+    fireEvent.mouseLeave(terminate);
     const relaunch = screen.getByRole("button", { name: "Relaunch" });
     expect(relaunch).toHaveAttribute("aria-disabled", "true");
     fireEvent.mouseEnter(relaunch);

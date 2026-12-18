@@ -661,6 +661,7 @@ impl App {
         let op = operation(action("trash"), Some(id), canvas.projects());
         self.authorize(actor, &op)?;
         Self::active(&canvas)?;
+        self.authorize_pilots(actor, &canvas)?;
         let nodes = self.store.nodes(Some(id))?.into_iter().map(|n| n.id);
         if let Some(refusal) = self
             .end_nodes(actor, &canvas, nodes)

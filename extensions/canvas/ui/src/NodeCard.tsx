@@ -101,9 +101,9 @@ export function useNodeGestures(context: NodesContext, node: CanvasNode) {
     busy,
     error,
     canDrive,
-    /** Why the caller may not draw on the Canvas: rename, Terminate. */
+    /** Why the caller may not draw on the Canvas: rename. */
     writeRefusal,
-    /** Why the caller may not run this node: Start, Relaunch, its terminal. */
+    /** Why the caller may not run this node: Start, Terminate, Relaunch, its terminal. */
     driveRefusal,
     live,
     /** Its terminal shows: live, and the caller may drive it or only reads. */

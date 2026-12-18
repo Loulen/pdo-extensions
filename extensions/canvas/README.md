@@ -132,7 +132,10 @@ everything is allowed.
 | Delete | delete for good from the Trash |
 
 A second Resource, `canvas/machine`, carries two named actions: `open_terminal` (a Terminal node, a
-shell on the daemon's machine) and `choose_folder` (a folder other than the default one).
+shell on the daemon's machine) and `choose_folder` (a folder other than the default one). A node
+that takes one is opened with it as its pilot guard: only who holds it sees, drives, terminates,
+relaunches or configures that node, even through the address of its session's terminal. This needs
+a PDO that knows the pilot guard; on an older one, canvas refuses to start such a node.
 
 ---
 

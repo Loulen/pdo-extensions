@@ -57,9 +57,12 @@ export default function NodeHeader({
   node: CanvasNode;
   /** `harness · model` of an Agent, `shell` of a Terminal. */
   harness: string | null;
-  /** Why the caller may not draw on the Canvas (renaming, Terminate); `undefined` when it may. */
+  /** Why the caller may not draw on the Canvas (renaming); `undefined` when it may. */
   actRefusal?: string;
-  /** Why the caller may not run this node (a Terminal, a folder of one's choice): Relaunch. */
+  /**
+   * Why the caller may not run this node (it holds `actRefusal`, then a Terminal, a folder of
+   * one's choice): Terminate, Relaunch. The daemon guards its session with it.
+   */
   driveRefusal?: string;
   /** A gesture is under way: its buttons wait. */
   busy: boolean;
@@ -74,6 +77,7 @@ export default function NodeHeader({
   const [renaming, setRenaming] = useState(false);
   const Icon = node.kind === "agent" ? Bot : SquareTerminal;
   const canAct = actRefusal === undefined;
+  const terminateRefusal = actRefusal ?? driveRefusal;
   return (
     <div
       className={cn(
@@ -112,9 +116,9 @@ export default function NodeHeader({
             size="sm"
             tone="ghost"
             icon={Square}
-            className={cn("pdo-node-live", canAct && "hover:text-st-failed")}
+            className={cn("pdo-node-live", terminateRefusal === undefined && "hover:text-st-failed")}
             disabled={busy}
-            disabledReason={actRefusal}
+            disabledReason={terminateRefusal}
             onClick={onTerminate}
             data-testid="node-terminate"
           >
