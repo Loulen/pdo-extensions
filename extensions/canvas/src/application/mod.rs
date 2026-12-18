@@ -748,7 +748,8 @@ impl App {
     /// `origin`: the live session of the sender, which the relay skips. A
     /// node whose Element left the scene (the browser asked first) has its
     /// session terminated; its Element restored, it is back ended. Deleting
-    /// the Element of a node `actor` may not open refuses the whole save.
+    /// or adding the Element of a node `actor` may not open refuses the whole
+    /// save.
     pub async fn save_scene(
         &self,
         actor: &Actor,
@@ -769,7 +770,7 @@ impl App {
         let background = background
             .map(|b| b.trim().to_string())
             .filter(|b| !b.is_empty() && b.len() <= 64);
-        self.authorize_deleting(actor, &canvas, &incoming)?;
+        self.authorize_shown(actor, &canvas, &incoming)?;
         let deleting = self.nodes_being_deleted(id, &incoming)?;
         let outcome = self.store.save_scene(id, incoming, background, &now())?;
         if outcome.changed {
@@ -808,28 +809,47 @@ impl App {
     }
 
     /// Whether `actor` passes the Garde de pilotage of every node a save of
-    /// `canvas` takes off the scene: an Element the scene shows it by (as
-    /// stored, whatever the save says it is) that the save deletes or turns
-    /// into anything else. Who may not open a node does not take it off the
-    /// scene either, so the whole save is refused rather than part of it kept.
-    fn authorize_deleting(
+    /// `canvas` takes off the scene or puts on it: an Element whose kept copy
+    /// shows another node than the stored one (as stored, whatever the save
+    /// says it was): deleted, turned into anything else, or added. Who may
+    /// not open a node neither takes it off the scene nor leaves copies of it
+    /// there that only others may remove, so the whole save is refused rather
+    /// than part of it kept. A copy the stored one beats changes nothing, and
+    /// is not asked; nor is an Element deleted meanwhile that a later copy
+    /// brings back showing the same node (someone moved it while another
+    /// deleted it): no new Element, and its browser not stuck on a refusal.
+    fn authorize_shown(
         &self,
         actor: &Actor,
         canvas: &Canvas,
         incoming: &[Element],
     ) -> Result<(), CanvasError> {
-        let shown: std::collections::HashMap<String, String> = self
+        let stored: std::collections::HashMap<String, Element> = self
             .store
-            .elements(&canvas.id, false)?
+            .elements(&canvas.id, true)?
             .into_iter()
-            .filter_map(|e| shown_by(&e.data).map(|node| (e.id.clone(), node.to_string())))
+            .map(|e| (e.id.clone(), e))
             .collect();
-        let taken_off = incoming.iter().filter_map(|e| {
-            let node = shown.get(&e.id)?;
-            (e.deleted || shown_by(&e.data) != Some(node.as_str())).then_some(node)
-        });
-        for node in taken_off {
-            if let Some(node) = self.store.node(node)?.filter(|n| n.canvas_id == canvas.id) {
+        let showing = |e: &Element| {
+            (!e.deleted)
+                .then(|| shown_by(&e.data))
+                .flatten()
+                .map(str::to_string)
+        };
+        let mut nodes = std::collections::BTreeSet::new();
+        for e in incoming {
+            let before = stored.get(&e.id);
+            if !e.wins_over(before) {
+                continue;
+            }
+            let (was, is) = (before.and_then(showing), showing(e));
+            let back = before.is_some_and(|b| b.deleted && shown_by(&b.data) == is.as_deref());
+            if was != is && !back {
+                nodes.extend(was.into_iter().chain(is));
+            }
+        }
+        for node in nodes {
+            if let Some(node) = self.store.node(&node)?.filter(|n| n.canvas_id == canvas.id) {
                 self.authorize_pilot(actor, &node, canvas)?;
             }
         }

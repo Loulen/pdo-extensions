@@ -55,7 +55,7 @@ quelqu'un.
 | `GET /v1/trash[?project=…]` | la Corbeille lisible, la plus récente d'abord | `read` |
 | `GET /v1/rights[?project=<id>]` | `{"create": bool, "refusals": {"create"?: <phrase>}}` dans ce Projet, ou hors Projet | `create`, demandée sans rien faire |
 | `GET /v1/canvases/{id}/scene[?deleted=true]` | la scène : `{canvas_id, scene_version, background, elements, files, render_version}` | `read` |
-| `POST /v1/canvases/{id}/scene` `{elements, background?}` | enregistre des Éléments (409 en Corbeille) : `{applied, scene_version, stale}` ; termine la node dont il supprime le dernier Élément | `update` ; la Garde de pilotage de chaque node dont il supprime un Élément |
+| `POST /v1/canvases/{id}/scene` `{elements, background?}` | enregistre des Éléments (409 en Corbeille) : `{applied, scene_version, stale}` ; termine la node dont il supprime le dernier Élément | `update` ; la Garde de pilotage de chaque node dont il supprime ou ajoute un Élément |
 | `PUT /v1/canvases/{id}/files/{file}` | une image, corps brut, `Content-Type: image/*` (201 neuve, 200 déjà là) | `update` |
 | `GET /v1/canvases/{id}/files/{file}` | ses octets, avec son type | `read` |
 | `PUT /v1/canvases/{id}/render` `{scene_version, x, y, svg}` | l'Image d'une version de scène (409 en Corbeille, ou pour une version que la scène n'a pas eue) : `{kept, scene_version}` | `update` |
@@ -90,8 +90,10 @@ n'en voit rien, pas même en lecture seule. Le core la
 demande aussi pour terminer la session, par l'Hôte comme par `/sessions/<id>/terminate`. Canvas
 demande la même garde pour ses propres gestes sur la node : terminer, la terminer avec son Canvas
 (refusée, la node continue et le Canvas reste hors de la Corbeille), effacer son Élément de la
-scène (quel que soit son état : la sauvegarde entière est refusée, 403, rien n'en est gardé), la
-renommer, la configurer, lui envoyer une image (et la liste des cibles la cache).
+scène ou en poser un de plus (quel que soit son état : la sauvegarde entière est refusée, 403, rien
+n'en est gardé ; seule compte une copie qui l'emporte sur celle de la scène, et un Élément effacé
+entre-temps qui revient montrer la même node n'en est pas un de plus), la renommer, la configurer,
+lui envoyer une image (et la liste des cibles la cache).
 
 - Un core plus ancien que la garde ouvre la session sans elle : canvas la termine aussitôt et
   répond 503 `unavailable` (« update PDO »), jamais une session que tout lecteur piloterait.

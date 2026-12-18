@@ -1,8 +1,8 @@
 // The header of a Node de canvas (design of CAN-1, decision 3 and 4): its
 // kind's icon, its name (double-click to rename), the chip of its state,
 // `harness · model` in mono, then its gestures: Terminate while it lives (red
-// on hover), Relaunch once it ended; refused, a gesture stays greyed, its
-// tooltip the sentence of the refusal. Always clickable, the node's terminal
+// on hover), Relaunch once it ended (primary, plain when refused); refused, a
+// gesture stays greyed, its tooltip the sentence of the refusal. Always clickable, the node's terminal
 // inert or not: its controls take the pointer (`pdo-node-live`), its empty
 // part lets Excalidraw select and move the node.
 import { useState, type ReactNode } from "react";
@@ -129,7 +129,8 @@ export default function NodeHeader({
         {node.state === "ended" && (
           <Button
             size="sm"
-            tone="primary"
+            // Greyed, Relaunch is not the main action of the node: not drawn as one.
+            tone={driveRefusal === undefined ? "primary" : "default"}
             icon={RotateCw}
             className="pdo-node-live"
             disabled={busy}

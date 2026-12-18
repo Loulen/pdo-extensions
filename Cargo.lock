@@ -851,7 +851,7 @@ dependencies = [
 [[package]]
 name = "pdo-extension-api"
 version = "0.61.2"
-source = "git+https://github.com/Loulen/prompt-driven-orchestrator?rev=c943309853e7395b59cde22d06c5d4668b6d529a#c943309853e7395b59cde22d06c5d4668b6d529a"
+source = "git+https://github.com/Loulen/prompt-driven-orchestrator?rev=c50518b16884833d49f7035d883848f7742679d3#c50518b16884833d49f7035d883848f7742679d3"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -862,7 +862,7 @@ dependencies = [
 [[package]]
 name = "pdo-extension-kit"
 version = "0.61.2"
-source = "git+https://github.com/Loulen/prompt-driven-orchestrator?rev=c943309853e7395b59cde22d06c5d4668b6d529a#c943309853e7395b59cde22d06c5d4668b6d529a"
+source = "git+https://github.com/Loulen/prompt-driven-orchestrator?rev=c50518b16884833d49f7035d883848f7742679d3#c50518b16884833d49f7035d883848f7742679d3"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -876,7 +876,7 @@ dependencies = [
 [[package]]
 name = "pdo-extension-macros"
 version = "0.61.2"
-source = "git+https://github.com/Loulen/prompt-driven-orchestrator?rev=c943309853e7395b59cde22d06c5d4668b6d529a#c943309853e7395b59cde22d06c5d4668b6d529a"
+source = "git+https://github.com/Loulen/prompt-driven-orchestrator?rev=c50518b16884833d49f7035d883848f7742679d3#c50518b16884833d49f7035d883848f7742679d3"
 dependencies = [
  "proc-macro2",
  "quote",

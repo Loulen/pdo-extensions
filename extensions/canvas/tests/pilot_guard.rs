@@ -264,6 +264,130 @@ async fn a_developer_cannot_delete_the_element_of_a_guarded_node() {
 }
 
 #[tokio::test]
+async fn a_developer_cannot_put_an_element_of_a_guarded_node_on_the_scene() {
+    let t = team().await;
+    let shell = started(&t.max, &t.canvas, json!({ "kind": "terminal" })).await;
+    let scene = format!("/ext/canvas/v1/canvases/{}/scene", t.canvas);
+    let (status, _) = t
+        .max
+        .post(
+            &scene,
+            json!({ "elements": [
+                node_element("e1", &shell, 1, false),
+                common::element("r1", "rectangle", 1, 1, "a2"),
+            ] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    // A second Element showing it, or a rectangle turned into one.
+    let mut turned = node_element("r1", &shell, 2, false);
+    turned["index"] = json!("a2");
+    for added in [node_element("e2", &shell, 1, false), turned] {
+        let (status, refused) = t.dana.post(&scene, json!({ "elements": [added] })).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+        assert_eq!(refused["error"], "operation_refused");
+    }
+    let (_, kept) = t.max.get(&scene).await;
+    let elements = kept["elements"].as_array().unwrap();
+    assert_eq!(elements.len(), 2, "{kept}");
+    assert!(elements.iter().all(|e| e["version"] == 1), "{kept}");
+    // Moving the Element it has, or sending back a copy the scene beats, stays allowed.
+    let mut moved = node_element("e1", &shell, 2, false);
+    moved["x"] = json!(500);
+    let (status, saved) = t.dana.post(&scene, json!({ "elements": [moved] })).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let (status, saved) = t
+        .dana
+        .post(
+            &scene,
+            json!({ "elements": [node_element("e1", &shell, 1, true)] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    // Max adds one.
+    let (status, saved) = t
+        .max
+        .post(
+            &scene,
+            json!({ "elements": [node_element("e2", &shell, 1, false)] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+}
+
+#[tokio::test]
+async fn a_developers_save_putting_a_guarded_node_on_the_scene_keeps_nothing() {
+    let t = team().await;
+    let shell = started(&t.max, &t.canvas, json!({ "kind": "terminal" })).await;
+    let scene = format!("/ext/canvas/v1/canvases/{}/scene", t.canvas);
+    let (status, refused) = t
+        .dana
+        .post(
+            &scene,
+            json!({ "elements": [
+                common::element("r1", "rectangle", 1, 1, "a1"),
+                node_element("e1", &shell, 1, false),
+            ] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    let (_, kept) = t.max.get(&scene).await;
+    assert_eq!(kept["elements"], json!([]), "{kept}");
+}
+
+#[tokio::test]
+async fn an_element_moved_while_another_deleted_it_comes_back_for_a_developer() {
+    let t = team().await;
+    let shell = started(&t.max, &t.canvas, json!({ "kind": "terminal" })).await;
+    let scene = format!("/ext/canvas/v1/canvases/{}/scene", t.canvas);
+    for element in [
+        node_element("e1", &shell, 1, false),
+        node_element("e1", &shell, 2, true),
+    ] {
+        let (status, _) = t.max.post(&scene, json!({ "elements": [element] })).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    // Dana's browser moved it meanwhile: its copy, later, shows the same node.
+    let mut moved = node_element("e1", &shell, 3, false);
+    moved["x"] = json!(500);
+    let (status, saved) = t.dana.post(&scene, json!({ "elements": [moved] })).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    // Not another node's, though.
+    let other = pose(&t.max, &t.canvas, json!({ "kind": "terminal" })).await;
+    let (status, _) = t
+        .max
+        .post(
+            &scene,
+            json!({ "elements": [node_element("e3", &other, 1, true)] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, refused) = t
+        .dana
+        .post(
+            &scene,
+            json!({ "elements": [node_element("e3", &shell, 2, false)] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+}
+
+#[tokio::test]
+async fn a_developer_adds_an_element_of_a_default_folder_agent() {
+    let t = team().await;
+    let agent = pose(&t.max, &t.canvas, json!({ "kind": "agent" })).await;
+    let scene = format!("/ext/canvas/v1/canvases/{}/scene", t.canvas);
+    let (status, saved) = t
+        .dana
+        .post(
+            &scene,
+            json!({ "elements": [node_element("e1", &agent, 1, false)] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+}
+
+#[tokio::test]
 async fn a_developer_deletes_the_element_of_a_default_folder_agent() {
     let t = team().await;
     let agent = pose(&t.max, &t.canvas, json!({ "kind": "agent" })).await;

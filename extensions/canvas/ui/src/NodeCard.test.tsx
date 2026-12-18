@@ -189,6 +189,7 @@ describe("a node of the canvas", () => {
     await waitFor(() => expect(toasts.at(-1)?.kind).toBe("error"));
     expect(toasts.at(-1)?.text).toMatch(/^Session cap reached/);
     api.capFull = false;
+    expect(screen.getByRole("button", { name: "Relaunch" })).toHaveAttribute("data-tone", "primary");
     await user.click(screen.getByRole("button", { name: "Relaunch" }));
     expect(await screen.findByTestId("session-terminal")).toBeInTheDocument();
     expect(api.calls.slice(-3)).toEqual([`terminateNode ${node.id}`, `relaunchNode ${node.id}`, `relaunchNode ${node.id}`]);
@@ -265,6 +266,8 @@ describe("a node of the canvas", () => {
     fireEvent.mouseLeave(terminate);
     const relaunch = screen.getByRole("button", { name: "Relaunch" });
     expect(relaunch).toHaveAttribute("aria-disabled", "true");
+    // Greyed, it is no longer the view's main action: not drawn as one.
+    expect(relaunch).toHaveAttribute("data-tone", "default");
     fireEvent.mouseEnter(relaunch);
     expect(screen.getByRole("tooltip")).toHaveTextContent(REFUSALS.choose_folder!);
     fireEvent.mouseLeave(relaunch);
