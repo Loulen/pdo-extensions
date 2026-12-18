@@ -336,7 +336,7 @@ async fn a_developers_save_putting_a_guarded_node_on_the_scene_keeps_nothing() {
 }
 
 #[tokio::test]
-async fn an_element_moved_while_another_deleted_it_comes_back_for_a_developer() {
+async fn a_developer_never_brings_back_the_deleted_element_of_a_guarded_node() {
     let t = team().await;
     let shell = started(&t.max, &t.canvas, json!({ "kind": "terminal" })).await;
     let scene = format!("/ext/canvas/v1/canvases/{}/scene", t.canvas);
@@ -347,12 +347,73 @@ async fn an_element_moved_while_another_deleted_it_comes_back_for_a_developer() 
         let (status, _) = t.max.post(&scene, json!({ "elements": [element] })).await;
         assert_eq!(status, StatusCode::OK);
     }
-    // Dana's browser moved it meanwhile: its copy, later, shows the same node.
-    let mut moved = node_element("e1", &shell, 3, false);
-    moved["x"] = json!(500);
-    let (status, saved) = t.dana.post(&scene, json!({ "elements": [moved] })).await;
+    // Dana's browser moved it meanwhile, or brings back one deleted long
+    // ago: her save goes through, the Element is deleted again a version
+    // above her copy, and she takes that copy to converge (no browser stuck
+    // on a refusal).
+    for version in [3, 40] {
+        let mut moved = node_element("e1", &shell, version, false);
+        moved["x"] = json!(500);
+        let rectangle = common::element("r1", "rectangle", version, 1, "a1");
+        let (status, saved) = t
+            .dana
+            .post(&scene, json!({ "elements": [moved, rectangle] }))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        let stale = saved["stale"].as_array().unwrap();
+        assert_eq!(stale.len(), 1, "{saved}");
+        let again = &stale[0];
+        assert_eq!(
+            (&again["id"], &again["isDeleted"], &again["version"]),
+            (&json!("e1"), &json!(true), &json!(version + 1)),
+        );
+        let (_, stored) = t.max.get(&format!("{scene}?deleted=true")).await;
+        let e1 = stored["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == "e1")
+            .unwrap()
+            .clone();
+        assert_eq!(&e1, again);
+    }
+    // The same Element twice in one save: one copy, above both.
+    let (status, saved) = t
+        .dana
+        .post(
+            &scene,
+            json!({ "elements": [node_element("e1", &shell, 50, false), node_element("e1", &shell, 60, false)] }),
+        )
+        .await;
     assert_eq!(status, StatusCode::OK, "{saved}");
-    // Not another node's, though.
+    assert_eq!(saved["stale"].as_array().unwrap().len(), 1, "{saved}");
+    assert_eq!(saved["stale"][0]["version"], json!(61));
+    // Along with a change of the node an Element shows, the save is refused.
+    let (status, refused) = t
+        .dana
+        .post(
+            &scene,
+            json!({ "elements": [
+                node_element("e1", &shell, 70, false),
+                node_element("e2", &shell, 1, false),
+            ] }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    // Who may open it brings it back.
+    let (status, saved) = t
+        .max
+        .post(
+            &scene,
+            json!({ "elements": [node_element("e1", &shell, 80, false)] }),
+        )
+        .await;
+    assert_eq!(
+        (status, &saved["applied"], &saved["stale"]),
+        (StatusCode::OK, &json!(1), &json!([])),
+        "{saved}"
+    );
+    // Bringing it back with another node is refused outright.
     let other = pose(&t.max, &t.canvas, json!({ "kind": "terminal" })).await;
     let (status, _) = t
         .max

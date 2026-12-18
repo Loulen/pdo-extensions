@@ -91,8 +91,10 @@ demande aussi pour terminer la session, par l'Hôte comme par `/sessions/<id>/te
 demande la même garde pour ses propres gestes sur la node : terminer, la terminer avec son Canvas
 (refusée, la node continue et le Canvas reste hors de la Corbeille), effacer son Élément de la
 scène ou en poser un de plus (quel que soit son état : la sauvegarde entière est refusée, 403, rien
-n'en est gardé ; seule compte une copie qui l'emporte sur celle de la scène, et un Élément effacé
-entre-temps qui revient montrer la même node n'en est pas un de plus), la renommer, la configurer,
+n'en est gardé ; seule compte une copie qui l'emporte sur celle de la scène), faire revenir son
+Élément effacé (sans la garde, la sauvegarde passe mais le démon efface à nouveau l'Élément, une
+version au-dessus de la copie envoyée, et rend cette copie dans `stale` : elle l'emporte dans chaque
+navigateur), la renommer, la configurer,
 lui envoyer une image (et la liste des cibles la cache).
 
 - Un core plus ancien que la garde ouvre la session sans elle : canvas la termine aussitôt et
