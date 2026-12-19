@@ -35,7 +35,9 @@ use crate::domain::canvas::{move_projects, valid_name, valid_project};
 use crate::domain::export::excalidraw_file;
 use crate::domain::image::{Frame, Rect, Render, SVG_MAX};
 use crate::domain::node::{shown_by, Node};
-use crate::domain::scene::{accepts_file, valid_file_id, DEFAULT_BACKGROUND, FILE_MAX};
+use crate::domain::scene::{
+    accepts_file, valid_file_id, DEFAULT_BACKGROUND, FILE_MAX, MAX_VERSION,
+};
 use crate::domain::{Canvas, CanvasState, Element, FileMeta, Invalid};
 use live::{Identity, Live};
 
@@ -882,11 +884,12 @@ impl App {
             if self.may_pilot(actor, &node, canvas) {
                 continue;
             }
-            // `from_sent` keeps `sent` under 2^53; saturating keeps a copy
-            // the daemon itself holds from overflowing all the same.
+            // One above the copy sent, never past the ceiling: there the
+            // deleted copy wins all the same (`Element::wins_over`).
             let version = sent
                 .max(held.get(&deleted.id).map_or(0, |h| h.version))
-                .saturating_add(1);
+                .saturating_add(1)
+                .min(MAX_VERSION);
             let mut data = deleted.data.clone();
             data["version"] = json!(version);
             data["isDeleted"] = json!(true);

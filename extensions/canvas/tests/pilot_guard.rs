@@ -431,8 +431,9 @@ async fn a_developer_never_brings_back_the_deleted_element_of_a_guarded_node() {
         )
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
-    // A version past what a browser counts is refused, with nothing changed;
-    // the highest it counts still goes through, held one above.
+    // A version past what a browser counts is brought down to it, and no one
+    // freezes the Element there: the deleted copy stays held for the
+    // Developer, and the Maintainer still brings it back.
     let (status, _) = t
         .max
         .post(
@@ -441,29 +442,52 @@ async fn a_developer_never_brings_back_the_deleted_element_of_a_guarded_node() {
         )
         .await;
     assert_eq!(status, StatusCode::OK);
-    let (status, refused) = t
-        .dana
+    let max_safe = (1_i64 << 53) - 1;
+    for (n, sent) in [i64::MAX, max_safe].into_iter().enumerate() {
+        let (status, saved) = t
+            .dana
+            .post(
+                &scene,
+                json!({ "elements": [node_element("e1", &shell, sent, false)] }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        // The first brings the deleted copy to the ceiling; the second
+        // finds it there already, unchanged.
+        if n == 0 {
+            assert_eq!(
+                (
+                    &saved["stale"][0]["version"],
+                    &saved["stale"][0]["isDeleted"]
+                ),
+                (&json!(max_safe), &json!(true)),
+                "{saved}"
+            );
+        }
+    }
+    let (status, saved) = t
+        .max
         .post(
             &scene,
             json!({ "elements": [node_element("e1", &shell, i64::MAX, false)] }),
         )
         .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
-    let max_safe = (1_i64 << 53) - 1;
+    assert_eq!(
+        (status, &saved["applied"], &saved["stale"]),
+        (StatusCode::OK, &json!(1), &json!([])),
+        "{saved}"
+    );
+    // At the ceiling, the Maintainer still moves and deletes it.
     let (status, saved) = t
-        .dana
+        .max
         .post(
             &scene,
-            json!({ "elements": [node_element("e1", &shell, max_safe, false)] }),
+            json!({ "elements": [node_element("e1", &shell, i64::MAX, true)] }),
         )
         .await;
-    assert_eq!(status, StatusCode::OK, "{saved}");
     assert_eq!(
-        (
-            &saved["stale"][0]["version"],
-            &saved["stale"][0]["isDeleted"]
-        ),
-        (&json!(max_safe + 1), &json!(true)),
+        (status, &saved["applied"]),
+        (StatusCode::OK, &json!(1)),
         "{saved}"
     );
 }

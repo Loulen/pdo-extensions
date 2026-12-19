@@ -17,10 +17,12 @@ pub const DEFAULT_BACKGROUND: &str = "#ffffff";
 /// The largest file (an image) a Canvas takes, in bytes.
 pub const FILE_MAX: usize = 25 * 1024 * 1024;
 
-/// The highest `version` an Element arrives with: the largest integer a
+/// The highest `version` an Element is kept with: the largest integer a
 /// browser counts exactly (`Number.MAX_SAFE_INTEGER`). Past it, Excalidraw's
 /// reconciliation no longer tells versions apart, and the daemon could not
-/// put a copy above it.
+/// put a copy above it. A version sent above it is brought down to it, and
+/// at the ceiling the last copy saved wins, so that nobody can freeze an
+/// Element by sending it there.
 pub const MAX_VERSION: i64 = (1 << 53) - 1;
 
 /// What makes an Element unreadable.
@@ -82,24 +84,25 @@ impl Element {
         })
     }
 
-    /// An Element a client sends: readable as by [`Element::from_json`], with
-    /// a `version` of at most [`MAX_VERSION`].
+    /// An Element a client sends: readable as by [`Element::from_json`], its
+    /// `version` brought down to [`MAX_VERSION`] when above it.
     pub fn from_sent(data: Value) -> Result<Self, SceneError> {
-        let element = Self::from_json(data)?;
+        let mut element = Self::from_json(data)?;
         if element.version > MAX_VERSION {
-            return Err(SceneError(format!(
-                "element `{}` has a `version` above {MAX_VERSION}",
-                element.id
-            )));
+            element.version = MAX_VERSION;
+            element.data["version"] = Value::from(MAX_VERSION);
         }
         Ok(element)
     }
 
     /// Whether this copy replaces `stored` (the copy the daemon holds, if
-    /// any): a higher version, or the same version with a lower nonce.
+    /// any): a higher version, or the same version with a lower nonce. At
+    /// [`MAX_VERSION`], where no copy can go higher, any copy that differs
+    /// from the stored one wins.
     pub fn wins_over(&self, stored: Option<&Element>) -> bool {
         match stored {
             None => true,
+            Some(stored) if self.version >= MAX_VERSION => stored.data != self.data,
             Some(stored) => match self.version.cmp(&stored.version) {
                 Ordering::Greater => true,
                 Ordering::Less => false,
@@ -169,8 +172,13 @@ mod tests {
             }))
         };
         assert_eq!(sent(MAX_VERSION).unwrap().version, MAX_VERSION);
-        assert!(sent(MAX_VERSION + 1).is_err());
-        assert!(sent(i64::MAX).is_err());
+        for above in [MAX_VERSION + 1, i64::MAX] {
+            let e = sent(above).unwrap();
+            assert_eq!(
+                (e.version, &e.data["version"]),
+                (MAX_VERSION, &json!(MAX_VERSION))
+            );
+        }
         // What the daemon already holds still reads.
         assert!(Element::from_json(json!({
             "id": "e1", "version": MAX_VERSION + 1, "versionNonce": 1,
@@ -187,6 +195,24 @@ mod tests {
         assert!(!element(2, 4).wins_over(Some(&element(2, 3))));
         // The same copy changes nothing.
         assert!(!element(2, 4).wins_over(Some(&element(2, 4))));
+    }
+
+    #[test]
+    fn at_the_highest_version_the_last_copy_wins() {
+        let at = |nonce: i64, text: &str| {
+            Element::from_json(json!({
+                "id": "e1", "version": MAX_VERSION, "versionNonce": nonce, "text": text,
+            }))
+            .unwrap()
+        };
+        assert!(at(9, "b").wins_over(Some(&at(1, "a"))));
+        assert!(!at(1, "a").wins_over(Some(&at(1, "a"))));
+        // Whatever the daemon holds above it, a copy at it wins.
+        let beyond = Element::from_json(json!({
+            "id": "e1", "version": MAX_VERSION + 5, "versionNonce": 1,
+        }))
+        .unwrap();
+        assert!(at(9, "b").wins_over(Some(&beyond)));
     }
 
     #[test]
