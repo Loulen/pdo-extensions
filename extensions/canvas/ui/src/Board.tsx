@@ -1076,8 +1076,10 @@ export default function Board({
             drawNode(kind, { x: state.origin.x, y: state.origin.y });
           }
         }}
-        // A click in the middle of a node already selected activates its
-        // terminal too: Excalidraw only does it for one not yet selected.
+        // A short click anywhere in a node's body activates its terminal,
+        // selected or not: Excalidraw only does it in the central third, and
+        // its own activation there stays (the early return below keeps it a
+        // no-op). A short click on a resize handle stays inert.
         onPointerUp={(tool, state) => {
           const api = apiRef.current;
           if (!api || tool.type !== "selection") return;
@@ -1089,6 +1091,7 @@ export default function Board({
             dragged: state.drag.hasOccurred,
             ms: performance.now() - pressed.current.at,
             modifiers: pressed.current.modifiers,
+            resizing: Boolean(state.resize.handleType),
           };
           if (!element || !activatedByClick(click)) return;
           const active = api.getAppState().activeEmbeddable;
