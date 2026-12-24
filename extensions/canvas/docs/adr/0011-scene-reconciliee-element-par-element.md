@@ -1,6 +1,6 @@
 # Canvas : la scène se réconcilie Élément par Élément, et c'est le navigateur qui la rend
 
-> Statut : accepted (2026-10-28).
+> Statut : accepted (2026-10-28). Précisé par ADR-0013 : le Trait en cours reste local jusqu'au lever.
 
 Un éditeur de texte à plusieurs repose sur un CRDT. Un Canvas n'a pas de
 texte partagé : sa scène est une liste d'Éléments Excalidraw, chacun avec une version et un

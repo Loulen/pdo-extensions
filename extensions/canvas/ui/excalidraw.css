@@ -106,3 +106,39 @@
 .pdo-canvas .context-menu .pdo-send-to-node .context-menu-item__label {
   color: var(--primary);
 }
+
+/* The group « This browser » of the ☰ menu (BrowserSettingsItems.tsx): each
+   setting a row dressed as Excalidraw's items (height, padding, hover), its
+   switch at the right; a click toggles it and leaves the menu open. */
+.pdo-canvas .dropdown-menu .pdo-browser-setting {
+  align-items: center;
+  height: 2rem;
+  margin: 1px;
+  padding: 0 0.5rem;
+  width: calc(100% - 2px);
+  border-radius: var(--border-radius-md);
+  cursor: pointer;
+}
+.pdo-canvas .dropdown-menu .pdo-browser-setting:hover {
+  background-color: var(--button-hover-bg);
+}
+.pdo-canvas .dropdown-menu .pdo-browser-setting svg {
+  width: 1rem;
+  height: 1rem;
+  display: block;
+}
+
+/* The pill of the Mesures de latence (LatencyPill.tsx), in Excalidraw's
+   footer: its slot as high as the zoom and undo islands, so that the pill and
+   the history unfolded upwards sit on their bottom edge. */
+.pdo-canvas .layer-ui__wrapper__footer .footer-center {
+  align-self: stretch;
+}
+
+/* The Interface tablette (CAN-18): the bottom bar, and the ☰ menu it opens
+   over the whole width, stop before the node drawer while it is open (its
+   width in `--pdo-canvas-drawer-width`, Board.tsx), so that the menu's
+   switches and undo stay in reach. */
+.pdo-canvas .excalidraw--mobile .App-bottom-bar {
+  right: var(--pdo-canvas-drawer-width, 0px);
+}

@@ -39,7 +39,11 @@ cherchent parmi les Canvas actifs, `restore` et `purge` dans la Corbeille ; deux
 ## Voir et exporter un Canvas
 
 `view` écrit le PNG de l'Image du Canvas (CONTEXT.md : la dernière version de scène qu'un navigateur
-a dessinée) et donne ses **bornes**, en coordonnées du Canvas :
+a dessinée) et donne ses **bornes**, en coordonnées du Canvas. Le navigateur dessine l'Image au repos,
+environ 5 s après la dernière modification, et quand on quitte le Canvas (ADR-0013) : pendant que
+quelqu'un écrit, elle peut avoir quelques secondes de retard sur la scène.
+
+
 
 ```text
 $ pdo ext canvas view Funnel
