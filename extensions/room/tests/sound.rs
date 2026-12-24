@@ -232,6 +232,11 @@ fn a_session_keeps_its_sound_while_it_runs_whatever_the_core_says() {
         .env("PDO_SESSION_ID", &id)
         .spawn()
         .unwrap();
+    // Empty for an instant after the launch.
+    let environment = format!("/proc/{}/environ", session.id());
+    until("its environment is there", || {
+        std::fs::read(&environment).ok().filter(|e| !e.is_empty())
+    });
     let second = sounds();
     second.restore();
     until("the other's is removed", || {

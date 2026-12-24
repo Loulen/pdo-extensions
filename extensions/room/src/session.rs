@@ -4,7 +4,7 @@
 //! session's, which its terminal is opened by.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -14,13 +14,16 @@ use pdo_extension_kit::{
 };
 use serde::Serialize;
 use tokio::sync::broadcast;
+use url::Url;
 
 use crate::claude_config::ClaudeConfig;
 use crate::error::RoomError;
 use crate::harness::{self, Added, HarnessFile};
 use crate::prompt;
+use crate::screen::{Content, ScreenView, Screens};
+use crate::site::Ask;
 use crate::sound::machine::Machine;
-use crate::sound::{Sound, Sounds};
+use crate::sound::{self, Sound, Sounds};
 
 /// The longest name of a Room, in characters.
 pub const NAME_MAX: usize = 80;
@@ -47,6 +50,8 @@ pub struct Room {
     pub mine: bool,
     /// `None` once it ended: its sound ends with its session.
     pub sound: Option<Sound>,
+    /// What Claude shows to everyone; `None` when it shows nothing.
+    pub screen: Option<ScreenView>,
     pub refusals: Refusals,
 }
 
@@ -85,6 +90,12 @@ pub enum HarnessState {
 pub enum Change {
     /// A Room was opened, changed its state or was deleted.
     Room(Box<HostedSession>),
+    /// The Écran partagé of a Room shows something else.
+    Screen {
+        room: Box<HostedSession>,
+        /// `None`: nothing any more.
+        revision: Option<u64>,
+    },
     /// The Harnais vocal was added.
     Harness,
     /// The sound of the Room of this id changed.
@@ -96,22 +107,33 @@ pub struct Rooms {
     harness: HarnessFile,
     claude: ClaudeConfig,
     sounds: Arc<Sounds>,
+    screens: Screens,
+    sites: Ask,
     changes: broadcast::Sender<Change>,
 }
 
 impl Rooms {
-    /// The Rooms of the PDO whose home folder is `home`; their sound is on
-    /// `machine`, and kept in the folder `sound`.
-    pub fn new(host: Arc<dyn Host>, home: &Path, machine: Machine, sound: PathBuf) -> Self {
+    /// The Rooms of the PDO whose home folder is `home`: their Écrans partagés
+    /// and their sound are kept in `data`, the sound is on `machine`, and
+    /// `sites` reads what a remote site answers.
+    pub fn new(
+        host: Arc<dyn Host>,
+        home: &Path,
+        data: &Path,
+        machine: Machine,
+        sites: Ask,
+    ) -> Self {
         let changes = broadcast::channel(CHANGES_KEPT).0;
         let told = changes.clone();
         Self {
             host,
             harness: HarnessFile::under(home),
             claude: ClaudeConfig::under(home),
-            sounds: Sounds::new(machine, sound, move |id| {
+            sounds: Sounds::new(machine, sound::folder_in(data), move |id| {
                 let _ = told.send(Change::Sound(id.to_string()));
             }),
+            screens: Screens::kept_in(data),
+            sites,
             changes,
         }
     }
@@ -173,6 +195,7 @@ impl Rooms {
             .with_prompt(prompt::first(
                 &name,
                 project_name.as_deref().unwrap_or(project),
+                &self.screens.draft(&name),
             ));
         let open = OpenSession::agent(&name)
             .with_config(config)
@@ -269,7 +292,97 @@ impl Rooms {
     pub async fn delete(&self, actor: &Actor, id: &str) -> Result<(), RoomError> {
         let key = self.readable(actor, id)?.key;
         self.host.forget_session(actor, &key).await?;
+        self.forget_screen(id, &key);
         Ok(())
+    }
+
+    /// The Room `id` is deleted, by its page or elsewhere: so is what it showed.
+    pub fn forget_screen(&self, id: &str, name: &str) {
+        if let Err(e) = self.screens.forget(id, name) {
+            eprintln!("room: what {id} showed was not deleted: {e}");
+        }
+    }
+
+    /// The live Room `name`, where `actor` may show something: it takes the
+    /// right to write in its session.
+    pub fn to_show_in(&self, actor: &Actor, name: &str) -> Result<HostedSession, RoomError> {
+        let wanted = one_line(name).to_lowercase();
+        let mut rooms = self.host.hosted_sessions();
+        rooms.retain(|session| self.may_read(actor, session));
+        let Some(at) = rooms.iter().position(|s| s.key.to_lowercase() == wanted) else {
+            let names: Vec<String> = rooms.iter().map(|s| format!("“{}”", s.key)).collect();
+            return Err(RoomError::Invalid(if names.is_empty() {
+                format!("there is no room “{name}”.")
+            } else {
+                format!(
+                    "there is no room “{name}”. The rooms: {}.",
+                    names.join(", ")
+                )
+            }));
+        };
+        let session = rooms.swap_remove(at);
+        self.check(actor, on(&session, action_verb("type")))?;
+        if !session.state.is_live() {
+            return Err(RoomError::Invalid(format!(
+                "the room “{}” is terminated.",
+                session.key
+            )));
+        }
+        Ok(session)
+    }
+
+    /// Shows `content` on the Écran partagé of `session`, to everyone.
+    pub fn show(
+        &self,
+        session: &HostedSession,
+        title: String,
+        content: Content,
+    ) -> Result<(), RoomError> {
+        let shown = self.screens.show(&session.id, title, content);
+        self.screen_changed(session, Some(shown.map_err(RoomError::NotKept)?));
+        Ok(())
+    }
+
+    pub fn clear_screen(&self, session: &HostedSession) -> Result<(), RoomError> {
+        if self
+            .screens
+            .clear(&session.id)
+            .map_err(RoomError::NotKept)?
+        {
+            self.screen_changed(session, None);
+        }
+        Ok(())
+    }
+
+    fn screen_changed(&self, session: &HostedSession, revision: Option<u64>) {
+        self.announce(Change::Screen {
+            room: Box::new(session.clone()),
+            revision,
+        });
+    }
+
+    /// The page Claude shows in the Room `id`: its title and its HTML.
+    pub fn page(&self, actor: &Actor, id: &str) -> Result<(String, String), RoomError> {
+        self.readable(actor, id)?;
+        match self.screens.of(id).as_deref() {
+            Some(shown) => match &shown.content {
+                Content::Page { html } => Ok((shown.title.clone(), html.clone())),
+                _ => Err(RoomError::NoPage),
+            },
+            None => Err(RoomError::NoPage),
+        }
+    }
+
+    pub fn sites(&self) -> &Ask {
+        &self.sites
+    }
+
+    /// The address people open this PDO at. From a thread, not from a task.
+    pub fn public_url(&self) -> Url {
+        let read = tokio::runtime::Handle::current().block_on(self.host.public_url());
+        Url::parse(&read).unwrap_or_else(|_| {
+            Url::parse(pdo_extension_kit::DEFAULT_PUBLIC_URL).expect("an address")
+        })
     }
 
     /// Why `actor` may not open a Room in `project`; `None` when it may.
@@ -318,7 +431,9 @@ impl Rooms {
     /// Whether `actor` may hear of `change`.
     pub fn may_hear(&self, actor: &Actor, change: &Change) -> bool {
         match change {
-            Change::Room(session) => self.may_read(actor, session),
+            Change::Room(session) | Change::Screen { room: session, .. } => {
+                self.may_read(actor, session)
+            }
             Change::Harness => true,
             Change::Sound(id) => self.readable(actor, id).is_ok(),
         }
@@ -342,6 +457,7 @@ impl Rooms {
                     .asks_for_trust(&session.id, Path::new(&session.cwd)),
             mine: session.started_by.as_ref() == Some(actor),
             sound: (session.state.is_live()).then(|| self.sounds.state(&session.id)),
+            screen: self.screens.view(&session.id),
             state: session.state,
             id: session.id,
             name: session.key,
@@ -431,7 +547,7 @@ fn change_harnesses() -> Operation {
 
 /// `name` as it is kept: on one line, without extra spaces.
 fn valid_name(name: &str) -> Result<String, RoomError> {
-    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name = one_line(name);
     if name.is_empty() {
         return Err(RoomError::Invalid("A room needs a name.".into()));
     }
@@ -446,6 +562,10 @@ fn valid_name(name: &str) -> Result<String, RoomError> {
         ));
     }
     Ok(name)
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// `path` as a person reads it, from the home folder of this user.

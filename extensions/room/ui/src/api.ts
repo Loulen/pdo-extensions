@@ -16,6 +16,19 @@ export type Sound =
   | { state: "not_given" }
   | { state: "failed"; reason: string };
 
+/** What Claude shows to everyone in a Room. */
+export interface Screen {
+  /** Grows with each content. */
+  revision: number;
+  /** The same from a page to its corrections. */
+  document: number;
+  title: string;
+  /** A page Claude wrote, a screen of PDO, a remote site. */
+  kind: "page" | "pdo" | "site";
+  /** What the frame, and a new tab, open. */
+  href: string;
+}
+
 export interface Room {
   /** Its session's: what its terminal is opened by. */
   id: string;
@@ -29,6 +42,8 @@ export interface Room {
   mine: boolean;
   /** `null` once it is terminated. */
   sound: Sound | null;
+  /** `null`: Claude shows nothing. */
+  screen: Screen | null;
   /** Why I may not make each gesture; `null` when I may. */
   refusals: Record<"terminate" | "relaunch" | "delete", string | null>;
 }

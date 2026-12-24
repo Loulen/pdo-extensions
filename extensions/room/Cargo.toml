@@ -34,6 +34,10 @@ futures-util.workspace = true
 chrono.workspace = true
 # The signals that stop a private sound server.
 libc = "0.2"
+# The remote sites of the shared screen: their address and their headers.
+url = "2"
+percent-encoding = "2"
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 
 [dev-dependencies]
 tokio.workspace = true

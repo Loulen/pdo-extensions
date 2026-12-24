@@ -34,6 +34,7 @@ export class FakeApi implements Api {
       first_question: false,
       mine: true,
       sound: extra.state === "ended" ? null : { state: "ready" },
+      screen: null,
       refusals: { terminate: null, relaunch: null, delete: null },
       ...extra,
     };

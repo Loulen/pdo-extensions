@@ -9,17 +9,18 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
+use pdo_ext_room::site::{Answer, Ask};
 use pdo_ext_room::sound::machine::Machine;
 use pdo_ext_room::Room;
 use pdo_extension_kit::axum::body::{to_bytes, Body};
-use pdo_extension_kit::axum::http::{header, Method, Request, StatusCode};
+use pdo_extension_kit::axum::http::{header, Method, Request, Response, StatusCode};
 use pdo_extension_kit::axum::Router;
 use pdo_extension_kit::serde_json::{self, json, Value};
 use pdo_extension_kit::{
-    Actor, ActorDisplay, Attributes, Authorization, EndReason, EntityRef, Extension,
-    ExtensionContext, ExtensionEvent, Host, HostedGesture, HostedRefusal, HostedSession,
+    Actor, ActorDisplay, Attributes, Authorization, CliInvocation, CliOutput, EndReason, EntityRef,
+    Extension, ExtensionContext, ExtensionEvent, Host, HostedGesture, HostedRefusal, HostedSession,
     HostedSessionChanged, HostedState, NodeEnv, OpenSession, Operation, OperationApplied,
-    ResourceKind, SessionKind, SessionLaunch, SessionRef, Verb,
+    PublicUrlRead, ResourceKind, SessionKind, SessionLaunch, SessionRef, Verb,
 };
 use tower::ServiceExt;
 
@@ -40,6 +41,8 @@ pub struct FakeHost {
     forbidden: Mutex<Vec<Forbidden>>,
     full: Mutex<bool>,
     applied: Mutex<Vec<OperationApplied>>,
+    /// The Public URL; the core's default when empty.
+    public_url: Mutex<Option<String>>,
     /// The home folder of the sessions.
     home: PathBuf,
     /// Claude Code is left before it writes the conversation.
@@ -77,6 +80,11 @@ impl FakeHost {
     /// The Cap de sessions concurrentes is reached.
     pub fn fill_the_cap(&self) {
         *self.full.lock().unwrap() = true;
+    }
+
+    /// People open this PDO at `url`.
+    pub fn served_at(&self, url: &str) {
+        *self.public_url.lock().unwrap() = Some(url.into());
     }
 
     /// The sessions opened from now on end on Claude Code's first question, or
@@ -248,6 +256,13 @@ impl Host for FakeHost {
         Some(format!("Project {project_id}"))
     }
 
+    fn public_url(&self) -> PublicUrlRead {
+        let url = self.public_url.lock().unwrap().clone();
+        Box::pin(std::future::ready(
+            url.unwrap_or_else(|| "http://pdo.example:5272".into()),
+        ))
+    }
+
     fn open_session(&self, actor: &Actor, open: OpenSession) -> HostedGesture {
         answer(self.opened(actor, open))
     }
@@ -307,9 +322,30 @@ pub fn user(id: &str) -> Actor {
     }
 }
 
+/// What the fake sites answer, by address: a status and headers.
+type Sites = Arc<Mutex<Vec<(String, u16, Vec<(String, String)>)>>>;
+
+fn asking(sites: Sites) -> Ask {
+    Arc::new(move |url| {
+        let sites = sites.lock().unwrap();
+        let (_, status, headers) = sites
+            .iter()
+            .find(|(address, ..)| address == url.as_str())
+            .ok_or("no site has this name")?;
+        let headers = headers
+            .iter()
+            .map(|(name, value)| (name.parse().unwrap(), value.parse().unwrap()));
+        Ok(Answer {
+            status: *status,
+            headers: headers.collect(),
+        })
+    })
+}
+
 /// Room started on a fake core.
 pub struct Pdo {
     pub host: Arc<FakeHost>,
+    sites: Sites,
     pub room: Arc<Room>,
     pub router: Router,
     home: Arc<tempfile::TempDir>,
@@ -337,20 +373,21 @@ fn pdo_on(machine: Machine) -> Pdo {
         home: home.path().to_path_buf(),
         ..FakeHost::default()
     });
-    start(host, Arc::new(home), machine)
+    start(host, Sites::default(), Arc::new(home), machine)
 }
 
 /// The extension starts, on what `home` and `host` have already.
-fn start(host: Arc<FakeHost>, home: Arc<tempfile::TempDir>, machine: Machine) -> Pdo {
+fn start(host: Arc<FakeHost>, sites: Sites, home: Arc<tempfile::TempDir>, machine: Machine) -> Pdo {
     let data_dir = home.path().join(".pdo/extensions/room");
     std::fs::create_dir_all(&data_dir).unwrap();
-    let room = Arc::new(Room::on(machine));
+    let room = Arc::new(Room::on(machine, asking(sites.clone())));
     // An installed extension gives its routes before it starts.
     let router = Router::new().nest("/ext/room", room.routes().unwrap());
     room.start(&ExtensionContext::new(data_dir).with_host(host.clone()));
     *host.room.lock().unwrap() = Arc::downgrade(&room);
     Pdo {
         host,
+        sites,
         room,
         router,
         home,
@@ -376,10 +413,12 @@ pub fn ready_on(machine: Machine) -> Pdo {
 }
 
 impl Pdo {
-    /// PDO stops, then starts again.
+    /// PDO stops, then starts again: the sessions live on, Room starts anew.
     pub fn restart(self, machine: Machine) -> Pdo {
-        let Pdo { host, home, .. } = self;
-        start(host, home, machine)
+        let Pdo {
+            host, sites, home, ..
+        } = self;
+        start(host, sites, home, machine)
     }
 
     /// Where the sound of the session `id` is kept.
@@ -389,6 +428,38 @@ impl Pdo {
 
     pub fn harness_file(&self) -> PathBuf {
         self.home.path().join(".pdo/harnesses/descriptors.yaml")
+    }
+
+    /// The remote site at `address` answers `status` with `headers`.
+    pub fn site(&self, address: &str, status: u16, headers: &[(&str, &str)]) {
+        let headers = headers
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()));
+        let site = (address.to_string(), status, headers.collect());
+        self.sites.lock().unwrap().push(site);
+    }
+
+    /// `pdo ext room <args>`, run by `actor` with `stdin`.
+    pub fn cli(&self, actor: &Actor, args: &[&str], stdin: &str) -> CliOutput {
+        let args = args.iter().map(|arg| arg.to_string()).collect();
+        let call = CliInvocation::new(args, stdin, actor.clone()).with_cwd(self.home.path());
+        // As the daemon does: on a thread that may wait.
+        tokio::task::block_in_place(|| self.room.run_cli(&call))
+    }
+
+    /// Where a relative path of the command line starts.
+    pub fn folder(&self) -> &Path {
+        self.home.path()
+    }
+
+    /// The raw answer of `path` under `/ext/room`.
+    pub async fn raw(&self, actor: &Actor, path: &str) -> Response<Body> {
+        let mut request = Request::builder()
+            .uri(format!("/ext/room{path}"))
+            .body(Body::empty())
+            .unwrap();
+        request.extensions_mut().insert(actor.clone());
+        self.router.clone().oneshot(request).await.unwrap()
     }
 
     /// Claude Code's configuration trusts `/work`, or no folder.

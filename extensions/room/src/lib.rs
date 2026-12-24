@@ -3,6 +3,8 @@
 //!
 //! - `session`: the Rooms, Sessions hébergées of the core;
 //! - `harness`: the Harnais vocal and « Add it »;
+//! - `screen`, `page`, `site`: the Écran partagé, the page Claude writes and the
+//!   remote site it shows there; `show`, the command that puts them there;
 //! - `prompt`: what Claude reads first;
 //! - `sound`: the virtual microphone and speaker of each Room;
 //! - `claude_config`: what Room reads of Claude Code's configuration;
@@ -13,9 +15,13 @@ pub mod claude_config;
 pub mod error;
 pub mod harness;
 pub mod http;
+pub mod page;
 mod processes;
 pub mod prompt;
+pub mod screen;
 pub mod session;
+pub mod show;
+pub mod site;
 pub mod sound;
 
 use std::path::Path;
@@ -24,8 +30,9 @@ use std::sync::Arc;
 use pdo_extension_kit::axum::Router;
 use pdo_extension_kit::serde_json::Value;
 use pdo_extension_kit::{
-    extension, Extension, ExtensionContext, HostedSessionChanged, HostedSessionForgotten, Manifest,
-    NodeEnv, SessionLaunch, UiContribution, UiContributions, UiLocation,
+    extension, CliInvocation, CliOutput, CliSpec, Extension, ExtensionContext,
+    HostedSessionChanged, HostedSessionForgotten, Manifest, NodeEnv, SessionLaunch, UiContribution,
+    UiContributions, UiLocation,
 };
 
 use session::{Change, Rooms};
@@ -42,20 +49,23 @@ const REACT_MAJOR: u32 = 19;
 pub struct Room {
     rooms: http::Started,
     machine: Machine,
+    sites: site::Ask,
 }
 
 impl Default for Room {
     fn default() -> Self {
-        Self::on(Machine::here())
+        Self::on(Machine::here(), site::over_the_network())
     }
 }
 
 impl Room {
-    /// Room, its sound on `machine`.
-    pub fn on(machine: Machine) -> Self {
+    /// Room, its sound on `machine`, reading by `sites` what a remote site
+    /// answers.
+    pub fn on(machine: Machine, sites: site::Ask) -> Self {
         Self {
             rooms: http::Started::default(),
             machine,
+            sites,
         }
     }
 }
@@ -73,9 +83,13 @@ impl Extension for Room {
     }
 
     fn start(&self, context: &ExtensionContext) {
-        let home = home_of(&context.data_dir);
-        let sound = sound::folder_in(&context.data_dir);
-        let rooms = Rooms::new(context.host.clone(), home, self.machine.clone(), sound);
+        let rooms = Rooms::new(
+            context.host.clone(),
+            home_of(&context.data_dir),
+            &context.data_dir,
+            self.machine.clone(),
+            self.sites.clone(),
+        );
         rooms.restore_sound();
         let _ = self.rooms.set(Arc::new(rooms));
     }
@@ -101,12 +115,25 @@ impl Extension for Room {
             if forgotten || !session.state.is_live() {
                 rooms.remove_sound(&session);
             }
+            if forgotten {
+                rooms.forget_screen(&session.id, &session.key);
+            }
             rooms.announce(Change::Room(Box::new(session)));
         }
     }
 
     fn routes(&self) -> Option<Router> {
         Some(http::router(self.rooms.clone()))
+    }
+
+    fn cli(&self) -> Option<CliSpec> {
+        Some(CliSpec::new(
+            "Show something on the shared screen of a room: a page, a screen of PDO, a site",
+        ))
+    }
+
+    fn run_cli(&self, invocation: &CliInvocation) -> CliOutput {
+        show::run(self.rooms.get().map(Arc::as_ref), invocation)
     }
 
     fn ui(&self) -> Option<UiContributions> {
