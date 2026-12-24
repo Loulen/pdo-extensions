@@ -1,11 +1,12 @@
 # Room
 
-Open a Claude Code session in a Project and work with it from the browser. **Room** in the top bar
-lists the rooms of the Projects you may read; a room shows Claude's terminal at the right, and in
+Open a Claude Code session in a Project, and talk with it aloud from the browser. **Room** in the top
+bar lists the rooms of the Projects you may read; a room shows Claude's terminal at the right, and in
 the centre the shared screen, where Claude shows a page, a screen of PDO or a website to everyone in
 the room.
 
-Room is in progress: talking with Claude aloud and calls with several people come next. It is **not published** for now (`"publish": false` in `extension.json`): install it from a
+Room is in progress: calls with several people, and a call that goes on while you visit the other
+screens of PDO, come next. It is **not published** for now (`"publish": false` in `extension.json`): install it from a
 build.
 
 ## Install from a build
@@ -62,6 +63,39 @@ To remove it, delete the `claude-voice` block from the file.
 Each gesture is an operation of PDO on a session (`open`, `terminate`, `relaunch`, `forget`): an
 extension of rights decides, and a gesture you may not make is greyed with its reason. A live room
 counts in the limit of concurrent sessions.
+
+## Calling Claude
+
+**Call**, at the foot of the list: your browser asks for the microphone, Claude joins, and you talk.
+What you ask aloud, Claude does in its session, as if you had typed it. Wear a headset: without one,
+Claude may hear itself in your microphone.
+
+What it takes:
+
+- **PDO at an `https://` address, or at `http://localhost`.** Browsers give the microphone to no
+  other page.
+- **The right to control the terminal of the room.** Without it there is no sound at all, in either
+  direction, and the page says so. Voices go to Anthropic through the Claude account of whoever
+  launched the room, and what is asked in the call runs with their rights.
+- **« Voice requests while locked » turned on in Claude Code**, or Claude refuses what it is asked
+  aloud. When it is off, the page says so: type `/config` in the terminal and turn it on. It applies
+  to every Claude session of that account and lets whoever is in the call give orders, so Room never
+  turns it on for you.
+- **The [sound of the room](#the-sound-of-a-room)**, and Claude at its prompt: Room types `/voice
+  call` in the terminal, and submits it only once it reads it there, alone. When Claude asks
+  something, answer first. If another browser controls the terminal, Room takes control of it.
+
+During the call:
+
+- Your line and Claude's show under the room: who talks, who is muted, and what Claude does.
+  **Waiting for you** means that Claude asks for an approval: answer it in the terminal. Nothing said
+  aloud, and nothing Room does, answers it.
+- **Hang up** turns your microphone off at once, then ends Claude's call. If Claude does not leave,
+  the page says how to end its call by hand. Leaving the Room screen hangs up too.
+- When Claude's call ends by itself, its line says **Call ended**, and **Call Claude again** brings
+  it back.
+- One person at a time, for now: the next one reads who is in the call.
+- After a tab closed without hanging up, Claude hears silence until its call ends by itself.
 
 ## The sound of a room
 
@@ -120,14 +154,21 @@ pdo ext room show --room "Canvas bugs" --clear
 ## Develop
 
 The words are in [CONTEXT.md](CONTEXT.md). `src/session.rs` holds the rooms, `src/harness.rs` the
-harness, `src/sound/` the virtual microphone and speaker, `src/http.rs` the API of the page
-(`/ext/room/v1`); `ui/` holds the page, with the list (`RoomList.tsx`), the centre
+harness, `src/sound/` the virtual microphone and speaker, `src/call/` the call and its sound,
+`src/http.rs` the API of the page (`/ext/room/v1`), `src/origin.rs` the refusal of the other sites;
+`ui/` holds the page, with the list (`RoomList.tsx`), the centre
 (`SharedScreen.tsx`) and Claude's pane (`ClaudePane.tsx`) apart.
 
 The shared screen: `src/show.rs` is the command, `src/site.rs` says if a site can be shown,
 `src/screen.rs` keeps what is shown, `src/page.rs` isolates a page. `ui/src/pdoScreen.tsx` holds all
 that Room knows of the inside of the core's page, to hide its top bar. `/ext/room/v1/events` tells
 each new content (`{"type": "screen", "room", "revision"}`), to the page and to anything else in PDO.
+
+The call: `/ext/room/v1/rooms/<id>/call` is a WebSocket, whose messages `src/http.rs` lists. Sound is
+16-bit mono PCM at 48 kHz, in frames of 20 ms, both ways. `ui/src/call/call.ts` holds the call of the
+tab outside every component, and `CallCommands.tsx` its buttons, for any screen that shows it.
+`ui/src/call/terminal.ts` types in Claude's terminal: it relies on the core's terminal socket and on
+the way Claude Code draws its prompt, which are **out of contract**. All of it stays in that file.
 
 `tests/isolation.rs` shows a hostile page in the Chrome and the Firefox of the machine, and counts
 what gets out; without either, it is skipped. `ROOM_BROWSERS=<paths>` picks others, `ROOM_BROWSERS=`
