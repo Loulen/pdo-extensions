@@ -5,8 +5,56 @@
       "id": "canvas",
       "name": "Canvas",
       "description": "Infinite Excalidraw canvases, listed by Project, with live collaboration and agent or terminal nodes.",
-      "readme": "https://raw.githubusercontent.com/Loulen/pdo-extensions/canvas-v0.2.0/extensions/canvas/README.md",
+      "readme": "https://raw.githubusercontent.com/Loulen/pdo-extensions/canvas-v0.2.1/extensions/canvas/README.md",
       "versions": [
+        {
+          "version": "0.2.1",
+          "contract": "1.0",
+          "hooks": [
+            "on_event",
+            "session_env",
+            "session_preamble"
+          ],
+          "adds": {
+            "screens": [
+              "Canvas"
+            ],
+            "commands": [
+              "canvas"
+            ],
+            "web_addresses": [
+              "/ext/canvas/"
+            ]
+          },
+          "published_at": "2026-12-19T11:36:15Z",
+          "ui": {
+            "url": "https://github.com/Loulen/pdo-extensions/releases/download/canvas-v0.2.1/canvas-ui.js",
+            "sha256": "193b787d5d5f583dfa39a45bc8e9c11d804bd254a3c499709f814a21d8472ffd",
+            "size": 183301
+          },
+          "executables": {
+            "x86_64-unknown-linux-gnu": {
+              "url": "https://github.com/Loulen/pdo-extensions/releases/download/canvas-v0.2.1/canvas-x86_64-unknown-linux-gnu",
+              "sha256": "5c88ed43c0d2b7982c8337420580b3fb371e348bd71cebc44594cbbf94038cd3",
+              "size": 30859128
+            },
+            "aarch64-unknown-linux-gnu": {
+              "url": "https://github.com/Loulen/pdo-extensions/releases/download/canvas-v0.2.1/canvas-aarch64-unknown-linux-gnu",
+              "sha256": "f9f016b234a6867bfcbfe5de0283e6a4eb05566fd6a37c2751488c43d4c449ff",
+              "size": 30503032
+            },
+            "x86_64-apple-darwin": {
+              "url": "https://github.com/Loulen/pdo-extensions/releases/download/canvas-v0.2.1/canvas-x86_64-apple-darwin",
+              "sha256": "b25a0fee31730d0de6e6d50d00b6007b4fe415efb0a4adf7c784b87ce067891d",
+              "size": 29304336
+            },
+            "aarch64-apple-darwin": {
+              "url": "https://github.com/Loulen/pdo-extensions/releases/download/canvas-v0.2.1/canvas-aarch64-apple-darwin",
+              "sha256": "9310398c221995baf543f82bb84c38eb0fa0ca03759e21634cb56ee56e60608d",
+              "size": 29109664
+            }
+          }
+        },
         {
           "version": "0.2.0",
           "contract": "1.0",
@@ -52,6 +100,55 @@
               "url": "https://github.com/Loulen/pdo-extensions/releases/download/canvas-v0.2.0/canvas-aarch64-apple-darwin",
               "sha256": "c3644dd980dc1b6caa9d0c2479a7b34132f12e60b0f33e82d5a594ad5f16917f",
               "size": 29109664
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "mosaic",
+      "name": "Mosaic",
+      "description": "Up to four live terminals side by side, from any Run: node sessions and Managers.",
+      "readme": "https://raw.githubusercontent.com/Loulen/pdo-extensions/mosaic-v0.1.0/extensions/mosaic/README.md",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "contract": "1.0",
+          "hooks": [],
+          "adds": {
+            "screens": [
+              "Mosaic"
+            ],
+            "web_addresses": [
+              "/ext/mosaic/"
+            ]
+          },
+          "published_at": "2026-12-10T15:58:49Z",
+          "ui": {
+            "url": "https://github.com/Loulen/pdo-extensions/releases/download/mosaic-v0.1.0/mosaic-ui.js",
+            "sha256": "e4bf8cc858f06ca15e82d83ae175707c6e1ff1b7bcaac8603dd5f6341f551492",
+            "size": 20546
+          },
+          "executables": {
+            "x86_64-unknown-linux-gnu": {
+              "url": "https://github.com/Loulen/pdo-extensions/releases/download/mosaic-v0.1.0/mosaic-x86_64-unknown-linux-gnu",
+              "sha256": "dd31e90cf123175a030af6724bcaa8da98937677d0dc286e3db76e9402370025",
+              "size": 4674880
+            },
+            "aarch64-unknown-linux-gnu": {
+              "url": "https://github.com/Loulen/pdo-extensions/releases/download/mosaic-v0.1.0/mosaic-aarch64-unknown-linux-gnu",
+              "sha256": "d111ffc63719163a073a07ec4a0659f277fddf253630e209d8ec817375bd02a4",
+              "size": 4637080
+            },
+            "x86_64-apple-darwin": {
+              "url": "https://github.com/Loulen/pdo-extensions/releases/download/mosaic-v0.1.0/mosaic-x86_64-apple-darwin",
+              "sha256": "c066366c4795948cda71f9192d8288024f188a5b7bc13adb839b541835f618a1",
+              "size": 4138720
+            },
+            "aarch64-apple-darwin": {
+              "url": "https://github.com/Loulen/pdo-extensions/releases/download/mosaic-v0.1.0/mosaic-aarch64-apple-darwin",
+              "sha256": "613c673b76547941f75375586a37664e2d5ee5db3645fb4938aa3d049362938d",
+              "size": 4180752
             }
           }
         }

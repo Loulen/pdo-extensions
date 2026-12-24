@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "pdo-ext-canvas"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -881,6 +881,14 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "pdo-mosaic-extension"
+version = "0.1.0"
+dependencies = [
+ "pdo-extension-kit",
+ "serde_json",
 ]
 
 [[package]]

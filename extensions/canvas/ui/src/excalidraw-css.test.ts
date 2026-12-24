@@ -71,4 +71,37 @@ describe("Excalidraw in PDO's surfaces", () => {
     expect(getComputedStyle(page.querySelector("#tablet")!).right).toBe("var(--pdo-canvas-drawer-width, 0px)");
     expect(getComputedStyle(page.querySelector("#desktop")!).right).not.toContain("--pdo-canvas-drawer-width");
   });
+
+  // ACD-413: the board already cancels the core's UI scale (Board.tsx); the core's
+  // unzoom of its terminal would cancel it a second time, and xterm would select
+  // rows away from the pointer.
+  it("leaves a node's terminal out of the core's unzoom inside the board, and only there", () => {
+    const unzoom = document.createElement("style");
+    unzoom.textContent = ".pdo-unzoom { zoom: 0.8333; }";
+    document.head.prepend(unzoom);
+    document.body.innerHTML = `
+      <div class="pdo-canvas-board"><div class="pdo-node-terminal"><div class="ri-term-screen pdo-unzoom" id="in"></div></div></div>
+      <div class="pdo-node-terminal"><div class="pdo-unzoom" id="out"></div></div>`;
+    expect(getComputedStyle(document.getElementById("in")!).zoom).toBe("1");
+    expect(getComputedStyle(document.getElementById("out")!).zoom).toBe("0.8333");
+    expect(SHEET).not.toMatch(/(^|[},])\s*\.pdo-unzoom\s*[{,]/m);
+  });
+
+  // ACD-413: the card's frame cancels Excalidraw's scale for xterm; the
+  // terminal's bar takes the card's zoom back, and stays at 1 in full screen.
+  it("scales a node terminal's bar with the card", () => {
+    document.body.innerHTML = `
+      <div class="pdo-canvas-board">
+        <div class="pdo-node-terminal"><div style="--pdo-node-zoom: 1.5"><div class="ri-term-bar" id="card"></div></div></div>
+        <div class="pdo-node-terminal"><div class="ri-term-bar" id="full"></div></div>
+      </div>`;
+    // jsdom does not resolve `var()`: the bar's zoom is the card's variable,
+    // which reaches it from the frame, and none in full screen (1).
+    const card = getComputedStyle(document.getElementById("card")!);
+    expect(card.zoom).toBe("var(--pdo-node-zoom, 1)");
+    expect(card.getPropertyValue("--pdo-node-zoom").trim()).toBe("1.5");
+    const full = getComputedStyle(document.getElementById("full")!);
+    expect(full.zoom).toBe("var(--pdo-node-zoom, 1)");
+    expect(full.getPropertyValue("--pdo-node-zoom")).toBe("");
+  });
 });
