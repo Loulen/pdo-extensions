@@ -9,6 +9,10 @@ const FRAME = 960;
  *  what is too late: in samples. */
 const RESERVE = FRAME * 3;
 const LATE = FRAME * 15;
+/** Over it, a silence is skipped: the delay a slow moment of the network left
+ *  goes away. Under this level, of 32768, a sample is silent. */
+const FULL = FRAME * 5;
+const SILENT = 350;
 
 /** Reads a signal at another rate, between its samples. */
 class Resampler {
@@ -55,7 +59,9 @@ class Speaker extends AudioWorkletProcessor {
     this.queue = [];
     this.playing = false;
     this.port.onmessage = ({ data }) => {
-      this.resampler.push(new Int16Array(data), (sample) => this.queue.push(sample / 32768));
+      const frame = new Int16Array(data);
+      if (this.queue.length > FULL && frame.every((sample) => Math.abs(sample) < SILENT)) return;
+      this.resampler.push(frame, (sample) => this.queue.push(sample / 32768));
       if (this.queue.length > LATE) this.queue.splice(0, this.queue.length - RESERVE);
     };
   }

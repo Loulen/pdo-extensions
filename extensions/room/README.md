@@ -5,8 +5,8 @@ bar lists the rooms of the Projects you may read; a room shows Claude's terminal
 the centre the shared screen, where Claude shows a page, a screen of PDO or a website to everyone in
 the room.
 
-Room is in progress: calls with several people, and a call that goes on while you visit the other
-screens of PDO, come next. It is **not published** for now (`"publish": false` in `extension.json`): install it from a
+Room is in progress: a call that goes on while you visit the other screens of PDO comes next. It is
+**not published** for now (`"publish": false` in `extension.json`): install it from a
 build.
 
 ## Install from a build
@@ -67,8 +67,9 @@ counts in the limit of concurrent sessions.
 ## Calling Claude
 
 **Call**, at the foot of the list: your browser asks for the microphone, Claude joins, and you talk.
-What you ask aloud, Claude does in its session, as if you had typed it. Wear a headset: without one,
-Claude may hear itself in your microphone.
+What you ask aloud, Claude does in its session, as if you had typed it. The others **Join call**:
+everyone hears everyone, and Claude hears them all. Wear a headset: without one, the others and
+Claude may hear themselves in your microphone.
 
 What it takes:
 
@@ -76,7 +77,8 @@ What it takes:
   other page.
 - **The right to control the terminal of the room.** Without it there is no sound at all, in either
   direction, and the page says so. Voices go to Anthropic through the Claude account of whoever
-  launched the room, and what is asked in the call runs with their rights.
+  launched the room, and what is asked in the call runs with their rights: the page names them before
+  you join.
 - **« Voice requests while locked » turned on in Claude Code**, or Claude refuses what it is asked
   aloud. When it is off, the page says so: type `/config` in the terminal and turn it on. It applies
   to every Claude session of that account and lets whoever is in the call give orders, so Room never
@@ -87,15 +89,23 @@ What it takes:
 
 During the call:
 
-- Your line and Claude's show under the room: who talks, who is muted, and what Claude does.
+- Claude and the people in the call show under the room, to everyone who may see it: who talks, who
+  is muted, and what Claude does.
   **Waiting for you** means that Claude asks for an approval: answer it in the terminal. Nothing said
   aloud, and nothing Room does, answers it.
-- **Hang up** turns your microphone off at once, then ends Claude's call. If Claude does not leave,
-  the page says how to end its call by hand. Leaving the Room screen hangs up too.
+- **Mute** is for your microphone only. **Pause Claude** is for the whole room: Claude hears nobody
+  until somebody resumes it, and people still hear each other. Its line says who paused it.
+- **Hang up** turns your microphone off at once. The others stay, with Claude; the last one to hang up
+  ends Claude's call. If Claude does not leave, the page says how to end its call by hand. Leaving the
+  Room screen hangs up too.
 - When Claude's call ends by itself, its line says **Call ended**, and **Call Claude again** brings
-  it back.
-- One person at a time, for now: the next one reads who is in the call.
-- After a tab closed without hanging up, Claude hears silence until its call ends by itself.
+  it back. Meanwhile, people still hear each other.
+- When the last one closes their tab without hanging up, Claude's call stays open and hears silence.
+  The room shows it: join it, or **End Claude's call**.
+- One browser is one person in the call. In two tabs, you hear yourself.
+- On the machine that runs PDO, a voice takes about 130 ms from one browser to another, 50 of them in
+  Room; a network adds its own delay. A slow connection makes holes in the sound of whoever has it,
+  and delays nobody else.
 
 ## The sound of a room
 
@@ -166,7 +176,9 @@ each new content (`{"type": "screen", "room", "revision"}`), to the page and to 
 
 The call: `/ext/room/v1/rooms/<id>/call` is a WebSocket, whose messages `src/http.rs` lists. It opens
 with the key that the same address gives without an upgrade, or says there why not. Sound is
-16-bit mono PCM at 48 kHz, in frames of 20 ms, both ways. `ui/src/call/call.ts` holds the call of the
+16-bit mono PCM at 48 kHz, in frames of 20 ms, both ways. `src/call/mod.rs` mixes the voices, for each
+one without its own, and decides which page starts or ends Claude's call: a page never does on its own.
+`ui/src/call/call.ts` holds the call of the
 tab outside every component, and `CallCommands.tsx` its buttons, for any screen that shows it.
 `ui/src/call/terminal.ts` types in Claude's terminal: it relies on the core's terminal socket and on
 the way Claude Code draws its prompt, which are **out of contract**. All of it stays in that file.

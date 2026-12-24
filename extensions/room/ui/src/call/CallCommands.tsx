@@ -32,6 +32,8 @@ export function CallCommands({ call }: { call: RoomCall }) {
             : "For the whole room: Claude hears nobody, people still hear each other."
         }
         pressed={!!pausedBy}
+        tone={pausedBy ? "danger" : undefined}
+        className={pausedBy ? "text-st-failed" : undefined}
         disabledReason={leaving ?? (current.phase === "starting" ? "You are joining the call." : undefined)}
         onClick={() => call.pauseClaude(!pausedBy)}
       />

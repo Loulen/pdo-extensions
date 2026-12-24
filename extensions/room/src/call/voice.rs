@@ -13,6 +13,9 @@ pub const FRAME_BYTES: usize = 1920;
 const RESERVE: usize = 3;
 /// Over it, the voice is late: only the last of it is kept.
 const LATE: usize = 10;
+/// Over it, what the network held up came at once: the silences are skipped
+/// until the delay is gone.
+const FULL: usize = RESERVE + 1;
 
 /// The mean level from which a frame is a voice, of 32 768.
 const VOICE: f64 = 350.0;
@@ -43,6 +46,9 @@ pub struct Reserve {
 
 impl Reserve {
     pub fn push(&mut self, frame: Frame) {
+        if self.frames.len() > FULL && level(&frame) <= VOICE {
+            return;
+        }
         self.frames.push_back(frame);
         if self.frames.len() > LATE {
             self.frames.drain(..LATE + 1 - RESERVE);
@@ -185,9 +191,23 @@ mod tests {
     fn a_late_voice_catches_up() {
         let mut reserve = Reserve::default();
         for value in 0..=LATE as i16 {
-            reserve.push(frame(value));
+            reserve.push(frame(1_000 + value));
         }
-        assert_eq!(reserve.take(), Some(frame((LATE + 1 - RESERVE) as i16)));
+        let kept = 1_000 + (LATE + 1 - RESERVE) as i16;
+        assert_eq!(reserve.take(), Some(frame(kept)));
+    }
+
+    #[test]
+    fn a_delay_goes_away_in_the_silences() {
+        let mut reserve = Reserve::default();
+        for _ in 0..LATE {
+            reserve.push(frame(1_000));
+        }
+        for _ in 0..LATE {
+            reserve.push(frame(0));
+            assert!(reserve.take().is_some());
+        }
+        assert_eq!(reserve.frames.len(), FULL);
     }
 
     #[test]

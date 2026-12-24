@@ -68,4 +68,21 @@ describe("the audio thread", () => {
     // 100 frames came: 300 ms at most are played.
     expect(blocks * BLOCK).toBeLessThanOrEqual(960 * 15);
   });
+
+  it("loses a delay in the silences, never in a word", () => {
+    const speaker = audioThread(48000)("room-speaker");
+    const receive = (level: number) => speaker.port.onmessage({ data: new Int16Array(960).fill(level).buffer });
+    for (let i = 0; i < 12; i++) receive(16384);
+    for (let i = 0; i < 12; i++) receive(0);
+    let voice = 0;
+    let silence = 0;
+    for (let i = 0; i < 200; i++) {
+      const output = [flat(-1)];
+      speaker.process([], [output]);
+      if (output[0][0] === 0.5) voice += BLOCK;
+      if (output[0][0] === 0) silence += BLOCK;
+    }
+    expect(voice).toBeGreaterThanOrEqual(960 * 12 - BLOCK);
+    expect(silence).toBeLessThan(960);
+  });
 });
