@@ -38,6 +38,8 @@ const PROMPT_WIDTH = 2;
 const ANSWER = 5000;
 /** How long the command may take to show, in ms. */
 const ECHO = 4000;
+/** How long it may take to be erased, in ms. */
+const ERASED = 1000;
 /** How often the size of the terminal shown is looked at, in ms. */
 const FIT = 100;
 /** Between the two keys that hang up, in ms. */
@@ -202,11 +204,13 @@ export const claudeTerminal: ClaudeTerminal = {
       if (!shown || signal.aborted) {
         // Erased, never submitted: on anything but the prompt, these keys do nothing.
         terminal.type(BACKSPACE.repeat(COMMAND.length));
+        // Closed at once, the connection could take the keys with it.
+        await terminal.until(() => typed() === "", ERASED);
         signal.throwIfAborted();
         throw new TerminalError(`Room typed ${COMMAND} in Claude's terminal and did not see it there: it was not sent.`);
       }
       terminal.type(ENTER);
-      // Closed at once, the connection could take the key with it.
+      // As above.
       await terminal.until(() => typed() !== COMMAND, ECHO);
     } finally {
       terminal.close();

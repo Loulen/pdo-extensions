@@ -25,8 +25,9 @@ export interface Media {
   /** Whether a page opened at this address may use a microphone at all. */
   isAllowed(): boolean;
   /** Opens both: `said` receives each frame of the microphone, `lost` is told
-   *  when the browser takes it back. Throws a `MicrophoneError`. */
-  open(said: (frame: ArrayBuffer) => void, lost: () => void): Promise<Sound>;
+   *  when the browser takes it back. Throws a `MicrophoneError`. Once `over` is
+   *  aborted, the microphone is given back, even while it opens. */
+  open(said: (frame: ArrayBuffer) => void, lost: () => void, over: AbortSignal): Promise<Sound>;
 }
 
 function problemOf(error: unknown): MicrophoneProblem {
@@ -46,7 +47,7 @@ export const browserMedia: Media = {
   // A browser hides its microphone from a page without HTTPS, but on localhost.
   isAllowed: () => window.isSecureContext && !!navigator.mediaDevices,
 
-  async open(said, lost) {
+  async open(said, lost, over) {
     if (!this.isAllowed()) throw new MicrophoneError("insecure");
     const microphone = await navigator.mediaDevices
       .getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } })
@@ -57,12 +58,16 @@ export const browserMedia: Media = {
     // At the rate of the machine: a browser may refuse to mix two.
     const context = new AudioContext({ latencyHint: "interactive" });
     const close = () => {
+      over.removeEventListener("abort", close);
       for (const track of tracks) {
         track.onended = null;
         track.stop();
       }
       void context.close().catch(() => {});
     };
+    for (const track of tracks) track.onended = lost;
+    over.addEventListener("abort", close);
+    if (over.aborted) close();
     try {
       const code = URL.createObjectURL(new Blob([worklet], { type: "text/javascript" }));
       await context.audioWorklet.addModule(code).finally(() => URL.revokeObjectURL(code));
@@ -72,7 +77,6 @@ export const browserMedia: Media = {
       const output = new AudioWorkletNode(context, "room-speaker", { numberOfInputs: 0 });
       output.connect(context.destination);
       await context.resume();
-      for (const track of tracks) track.onended = lost;
       return {
         play: (frame) => output.port.postMessage(frame, [frame]),
         // The browser then sends silence: the frames go on, and say the page is there.

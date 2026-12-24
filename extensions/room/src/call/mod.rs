@@ -110,6 +110,8 @@ struct State {
     claude_speech: Speech,
     /// Claude waits for an answer in its terminal.
     waiting: bool,
+    /// The last word was said: what still runs announces nothing.
+    over: bool,
 }
 
 struct Call {
@@ -204,6 +206,7 @@ impl Calls {
             claude,
             claude_speech: Speech::default(),
             waiting: false,
+            over: false,
         };
         let (told, follow) = watch::channel(Told {
             call: state.view(),
@@ -239,6 +242,8 @@ impl Calls {
         let call = lock(&self.live).remove(room);
         if let Some(call) = call {
             lock(&call.work).abort_all();
+            let mut state = lock(&call.state);
+            state.over = true;
             call.told
                 .send_modify(|told| told.over = Some(why.to_string()));
             (self.changed)(room, None);
@@ -318,6 +323,7 @@ impl Drop for Seat {
             return;
         }
         lock(&self.call.work).abort_all();
+        state.over = true;
         let room = &self.call.room;
         if live.get(room).is_some_and(|c| Arc::ptr_eq(c, &self.call)) {
             live.remove(room);
@@ -357,6 +363,9 @@ impl State {
 impl Call {
     /// Tells `state`, which changed, to its Participants and to the pages.
     fn tell(&self, state: &State) {
+        if state.over {
+            return;
+        }
         let view = state.view();
         self.told.send_modify(|told| told.call = view.clone());
         (self.changed)(&self.room, Some(view));

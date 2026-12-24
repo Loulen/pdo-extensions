@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Room } from "../api";
 import RoomPage from "../RoomPage";
 import { FakeApi } from "../test/fakeApi";
@@ -118,6 +118,35 @@ describe("calling Claude", () => {
     expect(sockets[0].sent.at(-1)).toEqual({ type: "mute", muted: false });
   });
 
+  it("mutes my microphone from the start, when I ask while it opens", async () => {
+    const api = new FakeApi();
+    const fake = fakeCall();
+    let answer = () => {};
+    fake.media.asked = new Promise((done) => (answer = done));
+    await open(api, api.add("Release planning"), fake);
+    await user.click(button("Call"));
+    await user.click(button("Mute"));
+    await act(async () => answer());
+    expect(fake.media.live!.muted).toBe(true);
+    await act(async () => fake.join());
+    expect(fake.sockets[0].sent).toContainEqual({ type: "mute", muted: true });
+  });
+
+  it("drops my voice rather than send it late, and says what it hears", async () => {
+    const { media, sockets } = await inCall();
+    const frames = (count: number) => {
+      for (let i = 0; i < count; i++) media.live!.said(new ArrayBuffer(2));
+      return sockets[0].bytes.length;
+    };
+    expect(frames(60)).toBe(50);
+    act(() => sockets[0].deliver({ type: "heard", frames: 40 }));
+    expect(frames(60)).toBe(90);
+    act(() => {
+      for (let i = 0; i < 10; i++) sockets[0].deliver(new ArrayBuffer(2));
+    });
+    expect(sockets[0].sent.at(-1)).toEqual({ type: "heard", frames: 10 });
+  });
+
   it("keeps my call in sight when the list is folded", async () => {
     const { terminal, room } = await inCall();
     await user.click(button("Hide the rooms"));
@@ -167,6 +196,8 @@ describe("hanging up", () => {
     act(() => cut.sockets[0].to("hors_ligne"));
     expect(screen.getByText("The call was cut")).toBeInTheDocument();
     expect(cut.media.live).toBeNull();
+    // Claude does not stay there with nobody.
+    expect(cut.terminal.done.at(-1)).toBe(`hang up ${cut.room.id}, microphone off`);
     cut.page.unmount();
 
     const over = await inCall();
@@ -174,6 +205,43 @@ describe("hanging up", () => {
     expect(screen.getByText("This room was terminated.")).toBeInTheDocument();
     expect(over.media.live).toBeNull();
     expect(over.terminal.done).toHaveLength(1);
+  });
+});
+
+describe("a call that does not go as asked", () => {
+  it("has Claude leave when the microphone stops, and says so", async () => {
+    const { media, terminal, tell, room } = await inCall();
+    act(() => media.live!.lost());
+    expect(media.live).toBeNull();
+    await waitFor(() => expect(terminal.done.at(-1)).toBe(`hang up ${room.id}, microphone off`));
+    act(() => tell("ended"));
+    expect(await screen.findByText("The microphone stopped")).toBeInTheDocument();
+  });
+
+  it("says why Room refused it, and not that the connection was lost", async () => {
+    const api = new FakeApi();
+    const { sockets, refusal, media, terminal } = await open(api, api.add("Release planning"));
+    refusal.why = "Your role does not allow taking control of a session.";
+    await user.click(button("Call"));
+    await waitFor(() => expect(sockets).toHaveLength(1));
+    await act(async () => sockets[0].to("hors_ligne"));
+    expect(screen.getByText("You are not in the call")).toBeInTheDocument();
+    expect(screen.getByText(refusal.why)).toBeInTheDocument();
+    expect(media.live).toBeNull();
+    expect(terminal.done).toEqual([]);
+  });
+
+  it("warns when I hang up on a Claude that was still joining", async () => {
+    const { tell, terminal, sockets } = await inCall();
+    act(() => tell("joining"));
+    // The waits of the call pass in no time; those of the test do not.
+    const real = globalThis.setTimeout;
+    vi.stubGlobal("setTimeout", (run: () => void, ms = 0) => real(run, [2500, 4000].includes(ms) ? 50 : ms));
+    await user.click(button("Hang up"));
+    expect(await screen.findByText(/^Claude was still joining/)).toBeInTheDocument();
+    vi.unstubAllGlobals();
+    expect(terminal.done).toHaveLength(2);
+    expect(sockets[0].closed).toBe(true);
   });
 });
 

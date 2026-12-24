@@ -29,19 +29,28 @@
 //!
 //! - from the page, `{"type": "mute", "muted": <bool>}`; `{"type": "calling"}`,
 //!   it asks Claude to join by its terminal, and `{"type": "not_called"}`, it
-//!   could not;
+//!   could not; `{"type": "heard", "frames": <number>}`, how many it received,
+//!   every ten;
 //! - to the page, `{"type": "joined", "me": <the id of its Participant>, "call"}`
 //!   first, then `{"type": "call", "call"}` at each change and every two
-//!   seconds; `{"type": "over", "message"}` before Room closes: the place is
+//!   seconds; `{"type": "heard", "frames"}`, as the page does; `{"type": "over", "message"}` before Room closes: the place is
 //!   taken, the Room is terminated, the right is gone.
+//!
+//! By `heard`, each side drops its sound rather than be more than a second
+//! ahead: on a connection too slow for it, the call has holes and no delay.
+//!
+//! A browser does not say why an upgrade is refused: the same address, without
+//! an upgrade, answers with the refusal.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use pdo_extension_kit::axum::extract::rejection::JsonRejection;
+use pdo_extension_kit::axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use pdo_extension_kit::axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use pdo_extension_kit::axum::extract::{FromRequestParts, Path, Query};
 use pdo_extension_kit::axum::http::request::Parts;
@@ -73,6 +82,10 @@ const SILENCE: Duration = Duration::from_secs(10);
 /// How often its right is asked again, and how long the answer holds for whoever
 /// hears of an Appel.
 const RIGHT: Duration = Duration::from_secs(5);
+/// How many frames may be on their way to a Participant.
+const AHEAD: u64 = 50;
+/// Every how many frames the other side is told what was heard.
+const HEARD: u64 = 10;
 
 /// The Rooms, once the extension started: an installed extension gives its
 /// routes before that.
@@ -201,14 +214,21 @@ async fn rights(caller: Caller, Query(of): Query<RightsOf>) -> Json<Value> {
 }
 
 /// What `seat`'s Participant says and asks, until it leaves.
-async fn listen(mut stream: SplitStream<WebSocket>, seat: &Seat) {
+async fn listen(mut stream: SplitStream<WebSocket>, seat: &Seat, flow: &Flow) {
     while let Ok(Some(Ok(message))) = tokio::time::timeout(SILENCE, stream.next()).await {
         match message {
-            Message::Binary(frame) => seat.say(frame.to_vec()),
+            Message::Binary(frame) => {
+                flow.heard.send_if_modified(|frames| {
+                    *frames += 1;
+                    *frames % HEARD == 0
+                });
+                seat.say(frame.to_vec());
+            }
             Message::Text(text) => match serde_json::from_str(&text) {
                 Ok(Asked::Mute { muted }) => seat.mute(muted),
                 Ok(Asked::Calling) => seat.claude_called(),
                 Ok(Asked::NotCalled) => seat.claude_not_called(),
+                Ok(Asked::Heard { frames }) => flow.arrived.store(frames, Ordering::Relaxed),
                 Err(_) => {}
             },
             Message::Close(_) => break,
@@ -224,6 +244,16 @@ enum Asked {
     Mute { muted: bool },
     Calling,
     NotCalled,
+    Heard { frames: u64 },
+}
+
+/// How the frames of a Participant go, in both ways.
+#[derive(Default)]
+struct Flow {
+    /// How many it sent.
+    heard: watch::Sender<u64>,
+    /// How many it says it received.
+    arrived: AtomicU64,
 }
 
 /// Ends when the caller may no longer take part in the Appel, with the reason.
@@ -250,13 +280,16 @@ async fn join(
     caller: Caller,
     Path(id): Path<String>,
     headers: HeaderMap,
-    upgrade: WebSocketUpgrade,
+    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Result<Response, RoomError> {
     if origin::is_foreign(&headers, &caller.rooms.public_address().await) {
         return Err(RoomError::Foreign);
     }
     let session = caller.rooms.to_call_in(&caller.actor, &id)?;
-    Ok(upgrade.on_upgrade(move |socket| take_part(socket, caller, session)))
+    Ok(match upgrade {
+        Ok(upgrade) => upgrade.on_upgrade(move |socket| take_part(socket, caller, session)),
+        Err(plain) => plain.into_response(),
+    })
 }
 
 /// A Participant in the Appel of `session`, until it leaves or may no longer
@@ -264,13 +297,18 @@ async fn join(
 async fn take_part(socket: WebSocket, caller: Caller, session: HostedSession) {
     let (mut sink, stream) = socket.split();
     let person = caller.rooms.person(&caller.actor);
+    let flow = Flow::default();
     let over = match caller.rooms.calls().join(&session.id, person).await {
         Err(why) => Some(why),
         // Its seat goes with this, before the socket closes.
-        Ok((seat, heard, told)) => tokio::select! {
-            over = tell(&mut sink, &seat, heard, told) => over,
-            () = listen(stream, &seat) => None,
-            why = until_refused(&caller, &session) => Some(why),
+        Ok((seat, heard, told)) => match caller.rooms.to_call_in(&caller.actor, &session.id) {
+            // Meanwhile, the Room ended.
+            Err(why) => Some(why.message()),
+            Ok(_) => tokio::select! {
+                over = tell(&mut sink, &seat, heard, told, &flow) => over,
+                () = listen(stream, &seat, &flow) => None,
+                why = until_refused(&caller, &session) => Some(why),
+            },
         },
     };
     let leave = async {
@@ -291,22 +329,39 @@ async fn tell(
     seat: &Seat,
     mut heard: mpsc::Receiver<Vec<u8>>,
     mut told: watch::Receiver<Told>,
+    flow: &Flow,
 ) -> Option<String> {
     let call = told.borrow_and_update().call.clone();
     let joined = json!({ "type": "joined", "me": seat.id, "call": call });
-    let mut message = Message::Text(joined.to_string().into());
+    sink.send(Message::Text(joined.to_string().into()))
+        .await
+        .ok()?;
+    let mut sent = 0;
+    let mut frames = flow.heard.subscribe();
     let mut beat = tokio::time::interval(BEAT);
     beat.reset();
     loop {
-        sink.send(message).await.ok()?;
-        message = tokio::select! {
-            frame = heard.recv() => Message::Binary(frame?.into()),
+        let message = tokio::select! {
+            frame = heard.recv() => {
+                let frame = frame?;
+                if sent >= flow.arrived.load(Ordering::Relaxed) + AHEAD {
+                    continue;
+                }
+                sent += 1;
+                Message::Binary(frame.into())
+            }
+            _ = frames.changed() => {
+                let frames = *frames.borrow_and_update();
+                let heard = json!({ "type": "heard", "frames": frames });
+                Message::Text(heard.to_string().into())
+            }
             _ = told.changed() => described(&mut told),
             _ = beat.tick() => described(&mut told),
         };
         if let Some(why) = &told.borrow().over {
             return Some(why.clone());
         }
+        sink.send(message).await.ok()?;
     }
 }
 

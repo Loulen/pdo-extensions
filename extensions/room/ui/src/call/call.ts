@@ -2,7 +2,7 @@
 // outside every component, so that what shows it (the page, a bar on the other
 // screens) may come and go. One call at a time.
 import { openProbedSocket, type ProbedSocket } from "@pdo/extension-ui";
-import { callPath, type Call, type Room } from "../api";
+import { callPath, callRefusedFor, type Call, type Room } from "../api";
 import { MicrophoneError, browserMedia, type Media, type MicrophoneProblem, type Sound } from "./media";
 import { TerminalError, claudeTerminal, type ClaudeTerminal } from "./terminal";
 
@@ -11,10 +11,20 @@ export interface CallMeans {
   media: Media;
   terminal: ClaudeTerminal;
   openSocket: (path: string) => ProbedSocket;
+  /** Why the call of a Room does not open to me, if Room says so. */
+  refusedFor: (room: string) => Promise<string | null>;
 }
 
 /** The daemon says something every two seconds: silent longer, it is gone. */
 const SILENCE = 6000;
+
+/** How many frames may be on their way, and every how many the daemon is told
+ *  what was heard: `src/http.rs` has the same. */
+const AHEAD = 50;
+const HEARD = 10;
+
+/** While it leaves, the page says it is still there, in ms: it sends no sound. */
+const STILL_HERE = 2000;
 
 /** How long Claude may take to leave once told, and to be there once called, in ms. */
 const LEAVES = 2500;
@@ -70,6 +80,10 @@ interface Line {
   socket: ProbedSocket | null;
   /** The command being typed for Claude; it never fails. */
   calling: Promise<void> | null;
+  /** The frames I sent, those the daemon received, and those I heard. */
+  sent: number;
+  arrived: number;
+  heard: number;
   /** Told each time the call changes. */
   watchers: Set<() => void>;
 }
@@ -102,17 +116,28 @@ export class RoomCall {
   /** « Call »: my microphone, then the call of the Room, then Claude. */
   async start({ id, name, project_name }: CurrentCall["room"]) {
     if (this.line) return;
-    const line: Line = { over: new AbortController(), sound: null, socket: null, calling: null, watchers: new Set() };
+    const line: Line = {
+      over: new AbortController(),
+      sound: null,
+      socket: null,
+      calling: null,
+      sent: 0,
+      arrived: 0,
+      heard: 0,
+      watchers: new Set(),
+    };
     this.line = line;
     this.set({ current: { room: { id, name, project_name }, phase: "starting", me: null, muted: false, call: null }, notice: null });
     try {
       const sound = await this.means.media.open(
-        (frame) => line.socket?.send(frame),
-        () => this.finish(line, { title: "The microphone stopped", text: "It was unplugged, or the browser took it back. Call again." }),
+        (frame) => this.say(line, frame),
+        () => void this.leave(line, { title: "The microphone stopped", text: "It was unplugged, or the browser took it back. Call again." }),
+        line.over.signal,
       );
       // Hung up while the browser asked.
       if (this.line !== line || line.over.signal.aborted) return sound.close();
       line.sound = sound;
+      if (this.state.current?.muted) sound.mute(true);
     } catch (e) {
       return this.finish(line, microphoneNotice(e instanceof MicrophoneError ? e.problem : "busy"));
     }
@@ -120,14 +145,41 @@ export class RoomCall {
     line.socket = socket;
     socket.onMessage((data) => this.receive(line, data));
     socket.onState((state) => {
-      if (state === "hors_ligne") this.finish(line, { title: "The call was cut", text: "The connection to PDO was lost. Call again." });
+      if (state === "hors_ligne") void this.cut(line);
     });
+  }
+
+  /** The socket closed on its own: it was refused, or the connection is lost. */
+  private async cut(line: Line) {
+    const current = this.state.current;
+    if (this.line !== line || !current) return;
+    line.sound?.close();
+    if (!current.me) {
+      const why = await this.means.refusedFor(current.room.id);
+      if (why) return this.finish(line, { title: "You are not in the call", text: why });
+    } else if (current.phase === "in" && current.call?.claude !== "ended" && current.call?.participants.length === 1) {
+      // The terminal may still answer: Claude does not stay there with nobody.
+      this.means.terminal.endCall(current.room.id).catch(() => {});
+    }
+    this.finish(line, { title: "The call was cut", text: "The connection to PDO was lost. Call again." });
+  }
+
+  /** Sends what I say. On a slow connection, the call has holes and no delay. */
+  private say(line: Line, frame: ArrayBuffer) {
+    if (line.sent - line.arrived < AHEAD && line.socket?.send(frame)) line.sent++;
   }
 
   private receive(line: Line, data: string | ArrayBuffer) {
     if (this.line !== line) return;
-    if (typeof data !== "string") return line.sound?.play(data);
-    const message = JSON.parse(data) as { type: string; me: string; call: Call; message: string };
+    if (typeof data !== "string") {
+      if (++line.heard % HEARD === 0) this.tell(line, { type: "heard", frames: line.heard });
+      return line.sound?.play(data);
+    }
+    const message = JSON.parse(data) as { type: string; me: string; call: Call; message: string; frames: number };
+    if (message.type === "heard") {
+      line.arrived = message.frames;
+      return;
+    }
     if (message.type === "over") return this.finish(line, { title: "You are not in the call", text: message.message });
     const joined = message.type === "joined";
     this.change(line, joined ? { phase: "in", me: message.me, call: message.call } : { call: message.call });
@@ -164,19 +216,26 @@ export class RoomCall {
 
   /** « Hang up »: my microphone first, whatever happens to the rest. */
   async hangUp() {
-    const line = this.line;
-    if (!line || line.over.signal.aborted) return;
+    if (this.line) await this.leave(this.line, null);
+  }
+
+  /** Leaves with Claude, then says why, if it was not asked. */
+  private async leave(line: Line, why: Omit<CallNotice, "room"> | null) {
+    if (this.line !== line || line.over.signal.aborted) return;
     line.sound?.close();
     line.over.abort();
     this.change(line, { phase: "leaving" });
+    const stillHere = setInterval(() => this.tell(line, { type: "mute", muted: true }), STILL_HERE);
     let failure: string | null = null;
     try {
       await this.endClaude(line);
     } catch (e) {
-      const why = e instanceof TerminalError ? e.message : "Its terminal does not answer.";
-      failure = `${why} To end its call, press Ctrl+X then H in its terminal.`;
+      const what = e instanceof TerminalError ? e.message : "Its terminal does not answer.";
+      failure = `${what} To end its call, press Ctrl+X then H in its terminal.`;
+    } finally {
+      clearInterval(stillHere);
     }
-    this.finish(line, failure ? { title: "You left the call, Claude did not", text: failure } : null);
+    this.finish(line, failure ? { title: "You left the call, Claude did not", text: failure } : why);
   }
 
   /** Has Claude leave with me: I am alone. */
@@ -191,8 +250,7 @@ export class RoomCall {
       if (this.line !== line || before === "ended") return;
       await this.means.terminal.endCall(room);
       if (await this.until(line, () => claude() === "ended", LEAVES)) return;
-      // Called in vain: there is no call to end.
-      if (before === "joining" && claude() === "joining") return;
+      if (before === "joining" && claude() === "joining") throw new TerminalError("Claude was still joining, and may do so now.");
     }
     if (this.line === line) throw new TerminalError("Claude is still in the call.");
   }
@@ -248,4 +306,5 @@ export const roomCall = new RoomCall({
   media: browserMedia,
   terminal: claudeTerminal,
   openSocket: (path) => openProbedSocket(path, { reconnect: false, silenceMs: SILENCE }),
+  refusedFor: callRefusedFor,
 });

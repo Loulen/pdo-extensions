@@ -138,6 +138,14 @@ async function call<T>(path: string, method = "GET", body?: unknown): Promise<T>
 /** The socket that takes part in the call of a Room. */
 export const callPath = (id: string) => `${roomPath(id)}/call`;
 
+/** Why that socket is refused, which a browser does not say; `null` when Room
+ *  gives no reason. */
+export const callRefusedFor = (id: string): Promise<string | null> =>
+  call(callPath(id)).then(
+    () => null,
+    (e: unknown) => (e instanceof ApiError && e.slug !== "internal" ? e.message : null),
+  );
+
 export const httpApi: Api = {
   rooms: () => call(`${BASE}/rooms`),
   open: (name, projectId) => call(`${BASE}/rooms`, "POST", { name, project_id: projectId }),

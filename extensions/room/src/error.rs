@@ -45,8 +45,13 @@ impl RoomError {
     pub fn for_an_agent(&self) -> String {
         match self {
             Self::Denied(denied) => denied.for_an_agent(),
-            other => other.parts().2,
+            other => other.message(),
         }
+    }
+
+    /// What a person reads of it.
+    pub fn message(&self) -> String {
+        self.parts().2
     }
 
     /// Its status, its slug and its message.

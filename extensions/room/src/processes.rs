@@ -19,8 +19,7 @@ fn folders() -> impl Iterator<Item = PathBuf> {
 
 /// The processes of the session `id`: those of this user that carry its
 /// `PDO_SESSION_ID`.
-pub fn of_session(id: &str) -> impl Iterator<Item = Process> {
-    let wanted = format!("PDO_SESSION_ID={id}").into_bytes();
+pub fn of_session(id: &str) -> impl Iterator<Item = Process> + '_ {
     folders()
         .filter_map(|folder| {
             let environment = std::fs::read(folder.join("environ")).ok()?;
@@ -29,7 +28,18 @@ pub fn of_session(id: &str) -> impl Iterator<Item = Process> {
                 environment,
             })
         })
-        .filter(move |process| process.environment.split(|b| *b == 0).any(|v| v == wanted))
+        .filter(move |process| carries(&process.environment, id))
+}
+
+/// Whether `process` is one of the session `id`.
+pub fn is_of_session(process: u32, id: &str) -> bool {
+    let environment = std::fs::read(format!("/proc/{process}/environ")).unwrap_or_default();
+    carries(&environment, id)
+}
+
+fn carries(environment: &[u8], id: &str) -> bool {
+    let wanted = format!("PDO_SESSION_ID={id}").into_bytes();
+    environment.split(|b| *b == 0).any(|v| v == wanted)
 }
 
 /// The processes `argument` was given to, as it is.

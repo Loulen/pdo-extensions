@@ -45,12 +45,14 @@ impl FakeSound {
 case "$1 $3" in
 "list sinks") cat sinks ;;
 "list sources") sed "s/$/.monitor/" sinks ;;
-"list source-outputs") [ -e records ] && sed -n "s/^\([0-9]*\)\t.*-mic$/7\t\1/p" sinks ;;
+"list ") for by in $(cat records); do
+  sed -n "s/^\([0-9]*\)\t.*-mic$/Source Output #7\n\tSource: \1\n\t\tapplication.process.id = \"$by\"/p" sinks
+done ;;
 "load-module "*) printf "%s\t%s\n" $(($(wc -l < sinks) + 40)) "${{3#sink_name=}}" >> sinks ;;
 esac; exit 0"#
                 ),
             ),
-            ("pacat", format!("exec cat >> {at}/heard")),
+            ("pacat", format!("exec tee -a {at}/heard > /dev/null")),
             ("parec", format!("exec cat {at}/said")),
         ] {
             let file = folder.path().join("bin").join(name);
@@ -61,7 +63,7 @@ esac; exit 0"#
         let plugin = folder.path().join("lib/alsa-lib");
         std::fs::create_dir_all(&plugin).unwrap();
         std::fs::write(plugin.join("libasound_module_pcm_pulse.so"), "").unwrap();
-        for file in ["sinks", "heard"] {
+        for file in ["sinks", "heard", "records"] {
             std::fs::write(folder.path().join(file), "").unwrap();
         }
         let mut pipe = std::process::Command::new("mkfifo");
@@ -86,14 +88,12 @@ esac; exit 0"#
         }
     }
 
-    /// Claude Code is in its call, or no longer.
-    fn claude_records(&self, records: bool) {
-        let file = self.folder.path().join("records");
-        if records {
-            std::fs::write(file, "").unwrap();
-        } else {
-            std::fs::remove_file(file).unwrap();
-        }
+    /// Whether a program carries the sound of the Room: it runs on `file`.
+    fn carries(&self, file: &str) -> bool {
+        let file = self.folder.path().join(file).display().to_string();
+        let processes = std::fs::read_dir("/proc").unwrap().flatten();
+        let mut lines = processes.filter_map(|p| std::fs::read(p.path().join("cmdline")).ok());
+        lines.any(|line| line.split(|b| *b == 0).any(|a| a == file.as_bytes()))
     }
 
     fn claude_heard(&self) -> Vec<u8> {
@@ -140,6 +140,18 @@ async fn scene() -> Scene {
 }
 
 impl Scene {
+    /// These processes record the microphone of the Room.
+    fn recorded_by(&self, processes: &[u32]) {
+        let list: Vec<_> = processes.iter().map(u32::to_string).collect();
+        std::fs::write(self.sound.folder.path().join("records"), list.join(" ")).unwrap();
+    }
+
+    /// Claude Code is in its call, or no longer.
+    fn claude_records(&self, records: bool) {
+        let claude = self.pdo.host.claude(&self.room);
+        self.recorded_by(&[claude][..usize::from(records)]);
+    }
+
     async fn try_call(
         &self,
         actor: &str,
@@ -216,7 +228,7 @@ async fn a_participant_talks_to_claude_and_hears_it() {
     );
 
     ask(&mut ana, json!({ "type": "calling" })).await;
-    scene.sound.claude_records(true);
+    scene.claude_records(true);
     claude_is(&mut ana, "listening").await;
 
     say(&mut ana, 4_000, 25).await;
@@ -252,19 +264,23 @@ async fn a_participant_talks_to_claude_and_hears_it() {
 async fn the_page_hears_when_the_call_of_claude_ends_and_may_call_again() {
     let scene = scene().await;
     // Left open by who closed their tab: it is not to be called.
-    scene.sound.claude_records(true);
+    scene.claude_records(true);
     let mut ana = scene.call("ana").await;
     let joined = told(&mut ana, |_| true).await;
     assert_eq!(joined["call"]["claude"], "listening");
-    scene.sound.claude_records(false);
+    scene.claude_records(false);
     claude_is(&mut ana, "ended").await;
 
     ask(&mut ana, json!({ "type": "calling" })).await;
     claude_is(&mut ana, "joining").await;
+    // A mixer that shows the level of the microphone is not Claude.
+    scene.recorded_by(&[std::process::id()]);
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(scene.listed("ana").await["call"]["claude"], "joining");
     ask(&mut ana, json!({ "type": "not_called" })).await;
     claude_is(&mut ana, "ended").await;
     ask(&mut ana, json!({ "type": "calling" })).await;
-    scene.sound.claude_records(true);
+    scene.claude_records(true);
     claude_is(&mut ana, "listening").await;
 }
 
@@ -348,6 +364,13 @@ async fn without_the_right_no_sound_in_any_way() {
     host.forbid(&user("rita"), ResourceKind::Session, take_control(), None);
     assert_eq!(scene.listed("rita").await["refusals"]["call"], REFUSED);
     assert_eq!(refused(scene.try_call("rita", &[]).await), 403);
+    // The page asks why, as its browser does not say it.
+    let call = format!("/v1/rooms/{}/call", scene.room);
+    let (status, why) = scene.pdo.get(&user("rita"), &call).await;
+    assert_eq!(
+        (status, &why["sentence"]),
+        (StatusCode::FORBIDDEN, &json!(REFUSED))
+    );
     host.forbid(&user("bob"), ResourceKind::Session, Verb::Read, None);
     assert_eq!(refused(scene.try_call("bob", &[]).await), 404);
 
@@ -371,6 +394,60 @@ async fn the_call_ends_with_the_room() {
     assert_eq!(scene.listed("ana").await["call"], Value::Null);
     let refused = scene.try_call("ana", &[]).await;
     assert_eq!(refused.err(), Some(StatusCode::CONFLICT));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_carries_sound_once_the_last_one_left() {
+    let scene = scene().await;
+    let carried = |wanted: bool| {
+        let sound = &scene.sound;
+        async move {
+            let limit = std::time::Instant::now() + Duration::from_secs(5);
+            while [sound.carries("heard"), sound.carries("said")] != [wanted; 2] {
+                assert!(std::time::Instant::now() < limit, "carried: {}", !wanted);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    };
+    let mut ana = scene.call("ana").await;
+    told(&mut ana, |m| m["type"] == "joined").await;
+    carried(true).await;
+    drop(ana);
+    carried(false).await;
+
+    let mut ana = scene.call("ana").await;
+    told(&mut ana, |m| m["type"] == "joined").await;
+    carried(true).await;
+    let ended = scene.pdo.host.set_state("One", HostedState::Ended);
+    scene.pdo.room.on_event(&ended);
+    carried(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_page_loses_sound_rather_than_hear_it_late() {
+    let scene = scene().await;
+    let mut ana = scene.call("ana").await;
+    told(&mut ana, |m| m["type"] == "joined").await;
+    say(&mut ana, 0, 10).await;
+    let heard = told(&mut ana, |m| m["type"] == "heard").await;
+    assert_eq!(heard["frames"], 10);
+
+    // A second of sound without a word from the page, and no more.
+    scene.sound.claude_says(3_000);
+    let frames = |ana: Socket| async move {
+        let mut ana = ana;
+        let mut frames = 0;
+        let end = tokio::time::Instant::now() + Duration::from_millis(2_500);
+        while let Ok(Some(Ok(message))) = tokio::time::timeout_at(end, ana.next()).await {
+            frames += usize::from(matches!(message, Message::Binary(_)));
+        }
+        (ana, frames)
+    };
+    let (mut ana, first) = frames(ana).await;
+    assert_eq!(first, 50);
+    ask(&mut ana, json!({ "type": "heard", "frames": 50 })).await;
+    let (_, next) = frames(ana).await;
+    assert_eq!(next, 50);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -399,7 +476,7 @@ async fn the_page_knows_that_claude_waits_and_if_it_takes_spoken_requests() {
         .await
         .unwrap();
     let mut ana = scene.call("ana").await;
-    scene.sound.claude_records(true);
+    scene.claude_records(true);
     claude_is(&mut ana, "listening").await;
 
     write(

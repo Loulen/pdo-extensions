@@ -232,11 +232,11 @@ impl Server {
         Ok(sinks.lines().filter_map(name).collect())
     }
 
-    /// Whether a client records the microphone.
+    /// Whether the session records its microphone. Others may: a mixer shows
+    /// the level of every device.
     pub fn is_recorded(&self, machine: &Machine) -> Result<bool, String> {
-        let list = |what| self.ask(machine, |pactl| pactl.args(["list", "short", what]));
         let microphone = self.monitor(Device::Microphone);
-        let sources = list("sources")?;
+        let sources = self.ask(machine, |pactl| pactl.args(["list", "short", "sources"]))?;
         let columns = |line: &str| {
             let mut columns = line.split('\t').map(str::to_string);
             Some((columns.next()?, columns.next()?))
@@ -248,10 +248,16 @@ impl Server {
         else {
             return Err("The microphone is not there.".into());
         };
-        // A client, then the source it records.
-        let outputs = list("source-outputs")?;
-        let mut recorded = outputs.lines().filter_map(columns);
-        Ok(recorded.any(|(_, source)| source == microphone))
+        let outputs = self.ask(machine, |pactl| pactl.args(["list", "source-outputs"]))?;
+        let mut outputs = outputs.split("Source Output #").skip(1);
+        Ok(outputs.any(|output| {
+            let field = |name| output.lines().find_map(|l| l.trim().strip_prefix(name));
+            let process = field("application.process.id = ");
+            let process = process.and_then(|id| id.trim_matches('"').parse().ok());
+            field("Source: ") == Some(&microphone)
+                // One that does not say who it is may be Claude.
+                && process.is_none_or(|id| processes::is_of_session(id, &self.session))
+        }))
     }
 
     fn ask(

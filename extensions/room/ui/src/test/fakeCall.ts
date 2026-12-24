@@ -23,7 +23,10 @@ export class FakeMedia implements Media {
   played: ArrayBuffer[] = [];
 
   isAllowed = () => this.allowed;
+  /** What the browser waits for, as the answer of the person. */
+  asked: Promise<void> = Promise.resolve();
   open = async (said: (frame: ArrayBuffer) => void, lost: () => void) => {
+    await this.asked;
     if (this.problem) throw new MicrophoneError(this.problem);
     const live = { said, lost, muted: false };
     this.live = live;
@@ -55,6 +58,7 @@ export function fakeCall() {
   const media = new FakeMedia();
   const terminal = new FakeTerminal(media);
   const sockets: FakeSocket[] = [];
+  const refusal: { why: string | null } = { why: null };
   const call = new RoomCall({
     media,
     terminal,
@@ -63,6 +67,7 @@ export function fakeCall() {
       sockets.push(socket);
       return socket;
     },
+    refusedFor: async () => refusal.why,
   });
   const say = (message: object) => sockets.at(-1)!.deliver(message);
   return {
@@ -70,6 +75,7 @@ export function fakeCall() {
     media,
     terminal,
     sockets,
+    refusal,
     /** The daemon lets me in. */
     join: (claude: Call["claude"] = "joining") => {
       sockets.at(-1)!.to("ouvert");
