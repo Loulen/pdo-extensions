@@ -228,7 +228,7 @@ fn voices(sound: &[u8]) -> i16 {
     let levels = samples.iter().map(|sample| i16::from_le_bytes(*sample));
     levels.fold(0, |voices, level| {
         assert_eq!(level % LOUD, 0, "not a sum of voices");
-        voices | level / LOUD
+        voices | (level / LOUD)
     })
 }
 

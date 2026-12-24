@@ -252,12 +252,12 @@ mod tests {
             assert!((f32::from(*heard) - wanted).abs() < 60.0, "{at}: {heard}");
         }
         // Back to itself once one is silent, little by little.
-        let after = mixed(&mut limiter, &[loud.clone()]);
+        let after = mixed(&mut limiter, std::slice::from_ref(&loud));
         assert!(after[30].abs() < 20_000);
         for _ in 0..25 {
-            mixed(&mut limiter, &[loud.clone()]);
+            mixed(&mut limiter, std::slice::from_ref(&loud));
         }
-        assert_eq!(mixed(&mut limiter, &[loud.clone()]), loud);
+        assert_eq!(mixed(&mut limiter, std::slice::from_ref(&loud)), loud);
     }
 
     #[test]
