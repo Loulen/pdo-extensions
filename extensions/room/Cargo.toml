@@ -30,6 +30,10 @@ serde_yaml.workspace = true
 # The page's event socket.
 tokio = { version = "1", features = ["sync", "macros", "time"] }
 futures-util.workspace = true
+# The remote sites of the shared screen: their address and their headers.
+url = "2"
+percent-encoding = "2"
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 
 [dev-dependencies]
 tokio.workspace = true

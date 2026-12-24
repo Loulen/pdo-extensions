@@ -2,10 +2,10 @@
 
 Open a Claude Code session in a Project and work with it from the browser. **Room** in the top bar
 lists the rooms of the Projects you may read; a room shows Claude's terminal at the right, and in
-the centre the place where Claude will show things to everyone in the room.
+the centre the shared screen, where Claude shows a page, a screen of PDO or a website to everyone in
+the room.
 
-Room is in progress: talking with Claude aloud, calls with several people and the shared screen come
-next. It is **not published** for now (`"publish": false` in `extension.json`): install it from a
+Room is in progress: talking with Claude aloud and calls with several people come next. It is **not published** for now (`"publish": false` in `extension.json`): install it from a
 build.
 
 ## Install from a build
@@ -34,8 +34,12 @@ instance's settings.
 - A `claude-voice` harness you declared yourself is used as it is.
 - Your other harnesses and your Runs do not change. In particular, the nodes of a Run keep
   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, which PDO sets and which turns voice calls off.
-- One command is allowed in advance, `pdo ext room show`, for the shared screen to come. Claude asks
-  for any other.
+- Two things are allowed in advance, for the shared screen: the command `pdo ext room show`, and
+  writing in the folder where the rooms keep the pages they show,
+  `~/.pdo/extensions/room/pages/`. Claude asks for anything else.
+
+A block added by an earlier build allows the command only, and Claude then asks before it writes a
+page: delete the block, and add it again.
 
 To remove it, delete the `claude-voice` block from the file.
 
@@ -57,11 +61,50 @@ Each gesture is an operation of PDO on a session (`open`, `terminate`, `relaunch
 extension of rights decides, and a gesture you may not make is greyed with its reason. A live room
 counts in the limit of concurrent sessions.
 
+## The shared screen
+
+Ask Claude for what you want to see, "draw a mind map of what is left", "show us ROOM-7", "open the
+Wikipedia page on WebRTC": it shows in the centre for everyone who has the room open, without a
+reload, and whoever comes later finds it there. Each person scrolls and clicks for themselves. What
+Claude shows next replaces it; it survives a restart of PDO, and goes with the room when you delete
+it.
+
+- **A page Claude writes** runs its scripts, isolated: it reaches neither PDO, nor its cookies, nor
+  the network. In a new tab it is just as isolated. After a correction ("a smaller title"), you keep
+  your place in it. One limit: a Chrome that does not know the `Connection-Allowlist` header (139
+  does not) lets a page open a connection to a host it names, on which nothing is sent. An up to
+  date Chrome, and Firefox, do not.
+- **A screen of PDO**, by its link (`#/ext/…`, `#/runs/…`, `#/pages/…`), shows with the rights of
+  whoever looks: two people may not see the same thing in it. A room does not show in a room.
+- **A website** shows when it accepts to be inside another page. Many refuse (GitHub, for one): the
+  screen then stays as it is, and Claude offers a screenshot or a link. A site cannot take you out
+  of PDO. An `http://` address is refused when PDO is on HTTPS, and so is an address of your own
+  machine (`localhost`): mount the app as a page of PDO (`pdo page mount`) and show that.
+
+Claude does it with a command, which you can run too. It takes the right to write in the terminal of
+the room; to see the screen takes the right to read it.
+
+```sh
+pdo ext room show --room "Canvas bugs" --file page.html     # or `-`, the standard input
+pdo ext room show --room "Canvas bugs" '#/ext/pm/topbar/end/tache/ROOM-7'
+pdo ext room show --room "Canvas bugs" https://fr.wikipedia.org/wiki/WebRTC
+pdo ext room show --room "Canvas bugs" --clear
+```
+
 ## Develop
 
 The words are in [CONTEXT.md](CONTEXT.md). `src/session.rs` holds the rooms, `src/harness.rs` the
 harness, `src/http.rs` the API of the page (`/ext/room/v1`); `ui/` holds the page, with the list
 (`RoomList.tsx`), the centre (`SharedScreen.tsx`) and Claude's pane (`ClaudePane.tsx`) apart.
+
+The shared screen: `src/show.rs` is the command, `src/site.rs` says if a site can be shown,
+`src/screen.rs` keeps what is shown, `src/page.rs` isolates a page. `ui/src/pdoScreen.tsx` holds all
+that Room knows of the inside of the core's page, to hide its top bar. `/ext/room/v1/events` tells
+each new content (`{"type": "screen", "room", "revision"}`), to the page and to anything else in PDO.
+
+`tests/isolation.rs` shows a hostile page in the Chrome and the Firefox of the machine, and counts
+what gets out; without either, it is skipped. `ROOM_BROWSERS=<paths>` picks others, `ROOM_BROWSERS=`
+none.
 
 ```sh
 make lint && make test && make build

@@ -5,10 +5,17 @@
 //! - `POST /v1/rooms/{id}/terminate`, `POST /v1/rooms/{id}/relaunch`,
 //!   `DELETE /v1/rooms/{id}`; a Room without a conversation to go on with is
 //!   relaunched as another one of the same name, with another id;
+//! - `GET /v1/rooms/{id}/page`: the page Claude shows there, isolated from PDO
+//!   (`page`), for the frame of the Écran partagé and for a tab of its own;
 //! - `GET /v1/rights?project=<id>`: `{"open": <why it is refused, or null>}`;
 //! - `GET /v1/harness`, `POST /v1/harness` (« Add it »);
 //! - `GET /v1/events`, a WebSocket: `{"type": "rooms"}`, `{"type": "harness"}`,
-//!   `{"type": "resync"}`, each time something is to be read again.
+//!   `{"type": "resync"}`, each time something is to be read again; and
+//!   `{"type": "screen", "room": <id>, "revision": <number, or null>}` when a
+//!   Room shows something else (`null`: nothing any more). A `revision` grows
+//!   with each content: whoever keeps the last one seen, the page or anything
+//!   else in PDO, knows that there is a new one. `GET /v1/rooms` gives it too,
+//!   in `screen`.
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -17,7 +24,7 @@ use pdo_extension_kit::axum::extract::rejection::JsonRejection;
 use pdo_extension_kit::axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use pdo_extension_kit::axum::extract::{FromRequestParts, Path, Query};
 use pdo_extension_kit::axum::http::request::Parts;
-use pdo_extension_kit::axum::http::{header, StatusCode};
+use pdo_extension_kit::axum::http::{header, HeaderName, StatusCode};
 use pdo_extension_kit::axum::response::{IntoResponse, Response};
 use pdo_extension_kit::axum::routing::{delete, get, post};
 use pdo_extension_kit::axum::{Extension, Json, Router};
@@ -27,6 +34,7 @@ use serde::Deserialize;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::error::RoomError;
+use crate::page;
 use crate::session::{Change, HarnessView, Room, Rooms};
 
 /// The page's module, under `/ext/room`.
@@ -46,6 +54,7 @@ pub fn router(rooms: Started) -> Router {
         .route("/v1/rooms/{id}", delete(remove))
         .route("/v1/rooms/{id}/terminate", post(terminate))
         .route("/v1/rooms/{id}/relaunch", post(relaunch))
+        .route("/v1/rooms/{id}/page", get(page))
         .route("/v1/rights", get(rights))
         .route("/v1/harness", get(harness).post(add_harness))
         .route("/v1/events", get(events))
@@ -127,6 +136,23 @@ async fn remove(call: Call, Path(id): Path<String>) -> Result<StatusCode, RoomEr
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn page(call: Call, Path(id): Path<String>) -> Result<impl IntoResponse, RoomError> {
+    let (title, html) = call.rooms.page(&call.actor, &id)?;
+    let headers = [
+        (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+        (header::CONTENT_SECURITY_POLICY, page::POLICY),
+        (header::CACHE_CONTROL, "no-store"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::X_DNS_PREFETCH_CONTROL, "off"),
+        (
+            HeaderName::from_static("connection-allowlist"),
+            page::CONNECTIONS,
+        ),
+    ];
+    Ok((headers, page::document(&title, &html)))
+}
+
 #[derive(Deserialize)]
 struct RightsOf {
     project: String,
@@ -154,14 +180,17 @@ async fn follow(mut socket: WebSocket, call: Call) {
     loop {
         tokio::select! {
             change = changes.recv() => {
-                let kind = match change {
+                let message = match change {
                     Ok(change) if !call.rooms.may_hear(&call.actor, &change) => continue,
-                    Ok(Change::Room(_)) => "rooms",
-                    Ok(Change::Harness) => "harness",
-                    Err(RecvError::Lagged(_)) => "resync",
+                    Ok(Change::Room(_)) => json!({ "type": "rooms" }),
+                    Ok(Change::Screen { room, revision }) => {
+                        json!({ "type": "screen", "room": room.id, "revision": revision })
+                    }
+                    Ok(Change::Harness) => json!({ "type": "harness" }),
+                    Err(RecvError::Lagged(_)) => json!({ "type": "resync" }),
                     Err(RecvError::Closed) => break,
                 };
-                let message = Message::Text(json!({ "type": kind }).to_string().into());
+                let message = Message::Text(message.to_string().into());
                 if socket.send(message).await.is_err() {
                     break;
                 }

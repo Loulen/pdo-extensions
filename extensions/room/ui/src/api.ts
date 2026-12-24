@@ -5,6 +5,19 @@ import { openProbedSocket, type ProbedSocket } from "@pdo/extension-ui";
 /** What a refusal says when the extension of rights gave no sentence: the core's. */
 const GENERIC_REFUSAL = "You don't have the rights to do this.";
 
+/** What Claude shows to everyone in a Room. */
+export interface Screen {
+  /** Grows with each content. */
+  revision: number;
+  /** The same from a page to its corrections. */
+  document: number;
+  title: string;
+  /** A page Claude wrote, a screen of PDO, a remote site. */
+  kind: "page" | "pdo" | "site";
+  /** What the frame, and a new tab, open. */
+  href: string;
+}
+
 export interface Room {
   /** Its session's: what its terminal is opened by. */
   id: string;
@@ -14,6 +27,8 @@ export interface Room {
   state: "starting" | "running" | "awaiting_user" | "ended";
   /** Claude Code asks if its folder is trusted, before anything else. */
   first_question: boolean;
+  /** `null`: Claude shows nothing. */
+  screen: Screen | null;
   /** Why I may not make each gesture; `null` when I may. */
   refusals: Record<"terminate" | "relaunch" | "delete", string | null>;
 }

@@ -20,6 +20,10 @@ pub enum RoomError {
     /// Relaunched, the Room has no conversation to go on with, and the caller
     /// may not start it anew.
     NoConversation,
+    /// The Room shows no page Claude wrote.
+    NoPage,
+    /// What Claude shows could not be written on the disk.
+    NotKept(std::io::Error),
     /// What the core answered, other than a refusal.
     Core(HostedRefusal),
     /// The extension has not started.
@@ -32,11 +36,24 @@ impl From<Denied> for RoomError {
     }
 }
 
-impl IntoResponse for RoomError {
-    fn into_response(self) -> Response {
-        let (status, slug, message) = match self {
-            Self::Denied(denied) => return denied.into_response(),
-            Self::Invalid(message) => (StatusCode::BAD_REQUEST, "invalid", message),
+impl RoomError {
+    /// What an agent reads of it.
+    pub fn for_an_agent(&self) -> String {
+        match self {
+            Self::Denied(denied) => denied.for_an_agent(),
+            other => other.parts().2,
+        }
+    }
+
+    /// Its status, its slug and its message.
+    fn parts(&self) -> (StatusCode, &'static str, String) {
+        match self {
+            Self::Denied(denied) => (
+                StatusCode::FORBIDDEN,
+                pdo_extension_kit::OPERATION_REFUSED,
+                denied.sentence().into(),
+            ),
+            Self::Invalid(message) => (StatusCode::BAD_REQUEST, "invalid", message.clone()),
             Self::NotFound => (
                 StatusCode::NOT_FOUND,
                 "not_found",
@@ -58,6 +75,16 @@ impl IntoResponse for RoomError {
                 "This room has no conversation to go on with. Delete it, then open a new one."
                     .into(),
             ),
+            Self::NoPage => (
+                StatusCode::NOT_FOUND,
+                "no_page",
+                "Claude shows no page in this room any more.".into(),
+            ),
+            Self::NotKept(e) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "not_kept",
+                format!("Room could not write it on the disk: {e}."),
+            ),
             Self::Core(refusal) => (
                 StatusCode::from_u16(refusal.status).unwrap_or(StatusCode::BAD_GATEWAY),
                 "core",
@@ -68,7 +95,16 @@ impl IntoResponse for RoomError {
                 "unavailable",
                 "Room is starting.".into(),
             ),
-        };
+        }
+    }
+}
+
+impl IntoResponse for RoomError {
+    fn into_response(self) -> Response {
+        if let Self::Denied(denied) = self {
+            return denied.into_response();
+        }
+        let (status, slug, message) = self.parts();
         (status, Json(json!({ "error": slug, "message": message }))).into_response()
     }
 }

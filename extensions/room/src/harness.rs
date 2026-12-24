@@ -23,14 +23,17 @@ const HARNESSES: &str = "harnesses";
 /// - No `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, and `DISABLE_TELEMETRY`
 ///   emptied: either one takes the voice call out of Claude Code.
 /// - `--permission-mode default`: approvals are asked on screen.
-/// - `--allowedTools` allows one command in advance, to show something on the
-///   Écran partagé. It takes several values: another option must follow it, or
-///   it would swallow the prompt.
+/// - `--allowedTools` allows in advance what showing something on the Écran
+///   partagé takes, and nothing else: one command, and writing the pages to show
+///   in the folder Room keeps them in (`screen`). Claude Code asks for approval
+///   when the page is in the command: a quote after a brace is enough. The option
+///   takes several values: another one must follow it, or it would swallow the
+///   prompt.
 /// - `resume_by_id`: without it, a relaunch would start an empty conversation.
 const BLOCK: &str = r#"  claude-voice:
     binary: claude
-    launch: ["exec", "claude", '--allowedTools "Bash(pdo ext room show:*)"', "--permission-mode default", "--model {model}", "--effort {effort}", "--session-id {session_id}", "{prompt}"]
-    resume: ["exec", "claude", '--allowedTools "Bash(pdo ext room show:*)"', "--permission-mode default", "{resume}", "--model {model}", "--effort {effort}"]
+    launch: ["exec", "claude", '--allowedTools "Bash(pdo ext room show:*)" "Edit(~/.pdo/extensions/room/pages/**)"', "--permission-mode default", "--model {model}", "--effort {effort}", "--session-id {session_id}", "{prompt}"]
+    resume: ["exec", "claude", '--allowedTools "Bash(pdo ext room show:*)" "Edit(~/.pdo/extensions/room/pages/**)"', "--permission-mode default", "{resume}", "--model {model}", "--effort {effort}"]
     resume_by_id: "--resume"
     resume_blind: "--continue"
     env: { DISABLE_TELEMETRY: "" }
@@ -243,10 +246,16 @@ mod tests {
             let argv = strings(&harness[argv]);
             // The core refuses a harness whose binary does not lead its pane.
             assert_eq!(argv[..2], ["exec", harness["binary"].as_str().unwrap()]);
-            // One command allowed in advance, and an option after it whatever
-            // the model and the effort: a token with an empty hole is dropped.
+            // One command and one folder allowed in advance, and an option after
+            // them whatever the model and the effort: a token with an empty hole
+            // is dropped.
             let allowed: Vec<_> = argv.iter().filter(|a| a.contains("allowed")).collect();
-            assert_eq!(allowed, [&r#"--allowedTools "Bash(pdo ext room show:*)""#]);
+            assert_eq!(
+                allowed,
+                [
+                    &r#"--allowedTools "Bash(pdo ext room show:*)" "Edit(~/.pdo/extensions/room/pages/**)""#
+                ]
+            );
             let at = argv.iter().position(|a| a.contains("allowed")).unwrap();
             assert_eq!(argv[at + 1], "--permission-mode default");
         }

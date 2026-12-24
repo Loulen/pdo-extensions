@@ -58,7 +58,7 @@ async fn next(socket: &mut Socket) -> Value {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_page_hears_of_the_rooms_it_may_read_and_of_the_harness() {
     let pdo = ready();
     let ana = user("ana");
@@ -82,6 +82,19 @@ async fn a_page_hears_of_the_rooms_it_may_read_and_of_the_harness() {
     pdo.room
         .on_event(&HostedSessionForgotten::new(session).to_event());
     assert_eq!(next(&mut her).await, json!({ "type": "rooms" }));
+
+    // What Claude shows, for whoever follows it from anywhere in PDO.
+    for (args, stdin) in [
+        (["show", "--room", "One", "-"], "<h1>Map</h1>"),
+        (["show", "--room", "One", "--clear"], ""),
+    ] {
+        assert_eq!(pdo.cli(&ana, &args, stdin).code, 0);
+        let (_, rooms) = pdo.get(&ana, "/v1/rooms").await;
+        let screen = next(&mut her).await;
+        assert_eq!(screen["type"], "screen");
+        assert_eq!(screen["room"], rooms[0]["id"]);
+        assert_eq!(screen["revision"], rooms[0]["screen"]["revision"]);
+    }
 
     std::fs::remove_file(pdo.harness_file()).unwrap();
     pdo.post(&ana, "/v1/harness").await;

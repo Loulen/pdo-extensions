@@ -32,6 +32,7 @@ export class FakeApi implements Api {
       project_name: project?.name ?? null,
       state: "running",
       first_question: false,
+      screen: null,
       refusals: { terminate: null, relaunch: null, delete: null },
       ...extra,
     };

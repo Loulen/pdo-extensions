@@ -11,6 +11,7 @@ import { deepLink, groupRooms, isLive } from "./model";
 import NewRoomDialog from "./NewRoomDialog";
 import Notice from "./Notice";
 import { PanelRail, usePanelHotkeys, useStored } from "./panels";
+import { insideSharedScreen } from "./pdoScreen";
 import RoomList, { type RoomGestures } from "./RoomList";
 import SharedScreen from "./SharedScreen";
 import { useRooms } from "./useRooms";
@@ -30,7 +31,15 @@ export interface RoomPageProps {
 
 const say = (error: unknown) => toast(error instanceof Error ? error.message : String(error), "error");
 
-export default function RoomPage({ context, navigate, shell, api = httpApi }: RoomPageProps) {
+export default function RoomPage(props: RoomPageProps) {
+  // A Room does not open within a Room: no Room, no bar, no Call there.
+  if (insideSharedScreen()) {
+    return <Notice icon={AudioLines} title="A room cannot be shown inside a room" text="You are looking at PDO on a room's shared screen." />;
+  }
+  return <Rooms {...props} />;
+}
+
+function Rooms({ context, navigate, shell, api = httpApi }: RoomPageProps) {
   const { rooms, projects, harness, openRefusals, failed, reload, addHarness, checkHarness } = useRooms(api);
   const path = context?.path ?? "";
   const [selected, setSelected] = useState(path);
@@ -164,7 +173,7 @@ export default function RoomPage({ context, navigate, shell, api = httpApi }: Ro
         </Notice>
       );
     }
-    if (room && live) return <SharedScreen room={room} enlarged={enlarged} onEnlarge={enlarge} />;
+    if (room && live) return <SharedScreen key={room.id} room={room} enlarged={enlarged} onEnlarge={enlarge} />;
     if (!ready) return <HarnessSetup harness={harness} onAdd={() => addHarness().catch(say)} onCheck={() => checkHarness().catch(say)} />;
     if (room) {
       return (
