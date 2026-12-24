@@ -1,7 +1,7 @@
 {
   "name": "pdo-ext-canvas-ui",
   "private": true,
-  "version": "0.9.0",
+  "version": "0.10.0",
   "type": "module",
   "description": "The UI bundle of the canvas extension, embedded by extensions/canvas/build.rs",
   "scripts": {
