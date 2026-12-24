@@ -7,14 +7,18 @@
 //!   remote site it shows there; `show`, the command that puts them there;
 //! - `prompt`: what Claude reads first;
 //! - `sound`: the virtual microphone and speaker of each Room;
-//! - `claude_config`: what Room reads of Claude Code's configuration;
+//! - `call`: the Appels, between the Participants and Claude;
+//! - `claude_config`: what Room reads of Claude Code's files;
+//! - `origin`: whether a WebSocket comes from another site;
 //! - `processes`: the processes of the sessions and of the sound;
 //! - `http`: the API and the page, `ui/`.
 
+pub mod call;
 pub mod claude_config;
 pub mod error;
 pub mod harness;
 pub mod http;
+mod origin;
 pub mod page;
 mod processes;
 pub mod prompt;
@@ -113,7 +117,7 @@ impl Extension for Room {
         };
         if session.extension == ID {
             if forgotten || !session.state.is_live() {
-                rooms.remove_sound(&session);
+                rooms.ended(&session);
             }
             if forgotten {
                 rooms.forget_screen(&session.id, &session.key);

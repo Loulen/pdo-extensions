@@ -14,6 +14,7 @@ use pdo_ext_room::sound::machine::Machine;
 use pdo_ext_room::Room;
 use pdo_extension_kit::axum::body::{to_bytes, Body};
 use pdo_extension_kit::axum::http::{header, Method, Request, Response, StatusCode};
+use pdo_extension_kit::axum::middleware::{self, Next};
 use pdo_extension_kit::axum::Router;
 use pdo_extension_kit::serde_json::{self, json, Value};
 use pdo_extension_kit::{
@@ -22,6 +23,9 @@ use pdo_extension_kit::{
     HostedSessionChanged, HostedState, NodeEnv, OpenSession, Operation, OperationApplied,
     PublicUrlRead, ResourceKind, SessionKind, SessionLaunch, SessionRef, Verb,
 };
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use tower::ServiceExt;
 
 /// The sentence of the fake extension of rights.
@@ -41,6 +45,8 @@ pub struct FakeHost {
     forbidden: Mutex<Vec<Forbidden>>,
     full: Mutex<bool>,
     applied: Mutex<Vec<OperationApplied>>,
+    /// The people an extension of identity names.
+    names: Mutex<HashMap<Actor, String>>,
     /// The Public URL; the core's default when empty.
     public_url: Mutex<Option<String>>,
     /// The home folder of the sessions.
@@ -75,6 +81,21 @@ impl FakeHost {
             verb,
             project: project.map(str::to_string),
         });
+    }
+
+    /// Lifts everything that was forbidden.
+    pub fn allow_all(&self) {
+        self.forbidden.lock().unwrap().clear();
+    }
+
+    pub fn name(&self, actor: &Actor, name: &str) {
+        let mut names = self.names.lock().unwrap();
+        names.insert(actor.clone(), name.into());
+    }
+
+    /// The process of the Claude Code of the session `id`.
+    pub fn claude(&self, id: &str) -> u32 {
+        self.claudes.lock().unwrap()[id].id()
     }
 
     /// The Cap de sessions concurrentes is reached.
@@ -248,8 +269,9 @@ impl Host for FakeHost {
         Attributes::new()
     }
 
-    fn display_name(&self, _actor: &Actor) -> Option<ActorDisplay> {
-        None
+    fn display_name(&self, actor: &Actor) -> Option<ActorDisplay> {
+        let names = self.names.lock().unwrap();
+        names.get(actor).map(ActorDisplay::new)
     }
 
     fn project_name(&self, project_id: &str) -> Option<String> {
@@ -462,6 +484,27 @@ impl Pdo {
         self.router.clone().oneshot(request).await.unwrap()
     }
 
+    /// The home folder of the PDO and of its sessions.
+    pub fn home(&self) -> &Path {
+        self.home.path()
+    }
+
+    /// Serves it on a local port. The core says who calls; here, the header
+    /// `x-actor` does.
+    pub async fn serve(&self) -> std::net::SocketAddr {
+        let router = self.router.clone().layer(middleware::from_fn(
+            |mut request: Request<Body>, next: Next| {
+                let name = request.headers()["x-actor"].to_str().unwrap().to_string();
+                request.extensions_mut().insert(user(&name));
+                next.run(request)
+            },
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { pdo_extension_kit::axum::serve(listener, router).await });
+        address
+    }
+
     /// Claude Code's configuration trusts `/work`, or no folder.
     pub fn trust(&self, trusted: bool) {
         let config = json!({ "projects": { "/work": { "hasTrustDialogAccepted": trusted } } });
@@ -524,6 +567,29 @@ pub async fn call(
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     (status, body)
+}
+
+pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// Opens the WebSocket `path`, under `/ext/room`, as `actor`; else the status of
+/// the refusal.
+pub async fn socket(
+    address: std::net::SocketAddr,
+    actor: &str,
+    path: &str,
+    headers: &[(&'static str, &str)],
+) -> Result<Socket, StatusCode> {
+    let mut request = format!("ws://{address}/ext/room{path}")
+        .into_client_request()
+        .unwrap();
+    for (name, value) in headers.iter().chain([&("x-actor", actor)]) {
+        request.headers_mut().insert(*name, value.parse().unwrap());
+    }
+    match tokio_tungstenite::connect_async(request).await {
+        Ok((socket, _)) => Ok(socket),
+        Err(tungstenite::Error::Http(refusal)) => Err(refusal.status()),
+        Err(e) => panic!("{e}"),
+    }
 }
 
 /// The text of `path`, on disk.

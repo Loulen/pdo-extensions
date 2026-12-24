@@ -3,10 +3,10 @@
 //! name is the key of its session, unique in the instance; its id is the
 //! session's, which its terminal is opened by.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use pdo_extension_kit::{
     Actor, Denied, Host, HostedConfig, HostedFolder, HostedRefusal, HostedSession, HostedState,
@@ -16,7 +16,8 @@ use serde::Serialize;
 use tokio::sync::broadcast;
 use url::Url;
 
-use crate::claude_config::ClaudeConfig;
+use crate::call::{CallView, Calls, Person};
+use crate::claude_config::{ClaudeConfig, VoiceRequests};
 use crate::error::RoomError;
 use crate::harness::{self, Added, HarnessFile};
 use crate::prompt;
@@ -36,6 +37,9 @@ const CHANGES_KEPT: usize = 64;
 const RESUME_WAIT: Duration = Duration::from_secs(3);
 const RESUME_LOOK: Duration = Duration::from_millis(50);
 
+/// How often what a live Claude Code writes in its files is read.
+pub const CLAUDE_LOOK: Duration = Duration::from_secs(1);
+
 /// A Room, as the page reads it.
 #[derive(Debug, Clone, Serialize)]
 pub struct Room {
@@ -46,12 +50,17 @@ pub struct Room {
     pub state: HostedState,
     /// Claude Code asks if its folder is trusted, before anything else.
     pub first_question: bool,
+    /// Claude Code waits for an answer in its terminal: an approval.
+    pub waiting: bool,
+    pub voice_requests: VoiceRequests,
     /// The caller launched it: Claude works with its account and its rights.
     pub mine: bool,
     /// `None` once it ended: its sound ends with its session.
     pub sound: Option<Sound>,
     /// What Claude shows to everyone; `None` when it shows nothing.
     pub screen: Option<ScreenView>,
+    /// `None` when nobody is in a call there.
+    pub call: Option<CallView>,
     pub refusals: Refusals,
 }
 
@@ -59,6 +68,8 @@ pub struct Room {
 /// it may.
 #[derive(Debug, Clone, Serialize)]
 pub struct Refusals {
+    /// To take part in the Appel, to talk as to listen.
+    pub call: Option<String>,
     pub terminate: Option<String>,
     pub relaunch: Option<String>,
     pub delete: Option<String>,
@@ -100,13 +111,24 @@ pub enum Change {
     Harness,
     /// The sound of the Room of this id changed.
     Sound(String),
+    /// Its Claude Code waits for an answer, or no longer; or its setting for the
+    /// spoken requests changed.
+    Claude(String),
+    /// Its Appel changed; `None`: it is over.
+    Call(String, Option<CallView>),
 }
+
+/// What a live Claude Code writes in its files, when it was last read.
+type Seen = HashMap<String, (bool, VoiceRequests)>;
 
 pub struct Rooms {
     host: Arc<dyn Host>,
     harness: HarnessFile,
-    claude: ClaudeConfig,
+    claude: Arc<ClaudeConfig>,
+    /// By Room, those listed since they live.
+    seen: Mutex<(Instant, Seen)>,
     sounds: Arc<Sounds>,
+    calls: Arc<Calls>,
     screens: Screens,
     sites: Ask,
     changes: broadcast::Sender<Change>,
@@ -125,13 +147,25 @@ impl Rooms {
     ) -> Self {
         let changes = broadcast::channel(CHANGES_KEPT).0;
         let told = changes.clone();
+        let sounds = Sounds::new(machine, sound::folder_in(data), move |id| {
+            let _ = told.send(Change::Sound(id.to_string()));
+        });
+        let claude = Arc::new(ClaudeConfig::under(home));
+        let (waits, told) = (claude.clone(), changes.clone());
+        let calls = Calls::new(
+            sounds.clone(),
+            move |id| waits.waits(id),
+            move |id, call| {
+                let _ = told.send(Change::Call(id.to_string(), call));
+            },
+        );
         Self {
             host,
             harness: HarnessFile::under(home),
-            claude: ClaudeConfig::under(home),
-            sounds: Sounds::new(machine, sound::folder_in(data), move |id| {
-                let _ = told.send(Change::Sound(id.to_string()));
-            }),
+            claude,
+            seen: Mutex::new((Instant::now(), Seen::new())),
+            sounds,
+            calls,
             screens: Screens::kept_in(data),
             sites,
             changes,
@@ -149,8 +183,11 @@ impl Rooms {
         self.sounds.give(id)
     }
 
-    /// Removes, meanwhile, the sound of `session`, which ended.
-    pub fn remove_sound(&self, session: &HostedSession) {
+    /// `session` ended: so does its Appel, and its sound is removed meanwhile.
+    pub fn ended(&self, session: &HostedSession) {
+        self.calls.end(&session.id, "This room was terminated.");
+        self.claude.forget(&session.id);
+        self.seen().1.remove(&session.id);
         let ended = chrono::DateTime::parse_from_rfc3339(&session.updated_at);
         let ended = ended.ok().map(SystemTime::from);
         let (sounds, id) = (self.sounds.clone(), session.id.clone());
@@ -167,6 +204,71 @@ impl Rooms {
             let _ = tokio::task::spawn_blocking(move || sounds.look(&id)).await;
         }
         Ok(self.view(actor, session))
+    }
+
+    pub fn calls(&self) -> &Arc<Calls> {
+        &self.calls
+    }
+
+    /// The live Room `id`, where `actor` may take part in the Appel: its words
+    /// are requests to Claude, it takes the right to take control of the
+    /// session.
+    pub fn to_call_in(&self, actor: &Actor, id: &str) -> Result<HostedSession, RoomError> {
+        let session = self.readable(actor, id)?;
+        self.check(actor, call_in(&session))?;
+        if !session.state.is_live() {
+            return Err(RoomError::Terminated);
+        }
+        Ok(session)
+    }
+
+    /// Why `actor` may no longer take part in the Appel of `session`.
+    pub fn call_refusal(&self, actor: &Actor, session: &HostedSession) -> Option<String> {
+        self.refusal(actor, call_in(session))
+    }
+
+    /// `actor`, as the others read it.
+    pub fn person(&self, actor: &Actor) -> Person {
+        let display = self.host.display_name(actor);
+        let (name, avatar_url) = match (display, actor) {
+            (Some(display), _) => (display.name, display.avatar_url),
+            (None, Actor::Identified { id, .. }) => (id.clone(), None),
+            // As the core names it.
+            (None, _) => ("Local operator".into(), None),
+        };
+        Person {
+            actor: actor.clone(),
+            name,
+            avatar_url,
+        }
+    }
+
+    /// Announces what changed in the files of the live Claude Codes. For the
+    /// pages, each time they ask: only one does it in each second. Blocking.
+    pub fn look_at_claude(&self) {
+        let known = {
+            let mut seen = self.seen();
+            if seen.0.elapsed() < CLAUDE_LOOK / 2 {
+                return;
+            }
+            seen.0 = Instant::now();
+            seen.1.clone()
+        };
+        for (id, before) in known {
+            let now = self.claude_now(&id);
+            // One that ended meanwhile stays forgotten.
+            if now != before && self.seen().1.get_mut(&id).map(|kept| *kept = now).is_some() {
+                self.announce(Change::Claude(id));
+            }
+        }
+    }
+
+    fn claude_now(&self, id: &str) -> (bool, VoiceRequests) {
+        (self.claude.waits(id), self.claude.voice_requests(id))
+    }
+
+    fn seen(&self) -> std::sync::MutexGuard<'_, (Instant, Seen)> {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The Rooms `actor` may read, the newest first.
@@ -379,8 +481,12 @@ impl Rooms {
 
     /// The address people open this PDO at. From a thread, not from a task.
     pub fn public_url(&self) -> Url {
-        let read = tokio::runtime::Handle::current().block_on(self.host.public_url());
-        Url::parse(&read).unwrap_or_else(|_| {
+        tokio::runtime::Handle::current().block_on(self.public_address())
+    }
+
+    /// The same, from a task.
+    pub async fn public_address(&self) -> Url {
+        Url::parse(&self.host.public_url().await).unwrap_or_else(|_| {
             Url::parse(pdo_extension_kit::DEFAULT_PUBLIC_URL).expect("an address")
         })
     }
@@ -435,14 +541,28 @@ impl Rooms {
                 self.may_read(actor, session)
             }
             Change::Harness => true,
-            Change::Sound(id) => self.readable(actor, id).is_ok(),
+            Change::Sound(id) | Change::Claude(id) | Change::Call(id, _) => {
+                self.readable(actor, id).is_ok()
+            }
         }
     }
 
     fn view(&self, actor: &Actor, session: HostedSession) -> Room {
         let refusal = |action: &str| self.refusal(actor, on(&session, action_verb(action)));
+        let live = session.state.is_live();
+        let (waiting, voice_requests) = if live {
+            let now = self.claude_now(&session.id);
+            self.seen().1.insert(session.id.clone(), now);
+            now
+        } else {
+            (false, VoiceRequests::Unknown)
+        };
         Room {
+            waiting,
+            voice_requests,
+            call: self.calls.of(&session.id),
             refusals: Refusals {
+                call: self.call_refusal(actor, &session),
                 terminate: refusal("terminate"),
                 relaunch: refusal("relaunch"),
                 delete: refusal("forget"),
@@ -451,12 +571,12 @@ impl Rooms {
                 .project
                 .as_deref()
                 .and_then(|project| self.host.project_name(project)),
-            first_question: session.state.is_live()
+            first_question: live
                 && self
                     .claude
                     .asks_for_trust(&session.id, Path::new(&session.cwd)),
             mine: session.started_by.as_ref() == Some(actor),
-            sound: (session.state.is_live()).then(|| self.sounds.state(&session.id)),
+            sound: live.then(|| self.sounds.state(&session.id)),
             screen: self.screens.view(&session.id),
             state: session.state,
             id: session.id,
@@ -534,6 +654,10 @@ fn on(session: &HostedSession, verb: Verb) -> Operation {
     Operation::new(ResourceKind::Session, verb)
         .on(&session.id)
         .in_projects(session.project.clone())
+}
+
+fn call_in(session: &HostedSession) -> Operation {
+    on(session, action_verb("take_control"))
 }
 
 fn open_in(project: &str) -> Operation {

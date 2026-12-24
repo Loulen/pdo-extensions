@@ -232,6 +232,28 @@ impl Server {
         Ok(sinks.lines().filter_map(name).collect())
     }
 
+    /// Whether a client records the microphone.
+    pub fn is_recorded(&self, machine: &Machine) -> Result<bool, String> {
+        let list = |what| self.ask(machine, |pactl| pactl.args(["list", "short", what]));
+        let microphone = self.monitor(Device::Microphone);
+        let sources = list("sources")?;
+        let columns = |line: &str| {
+            let mut columns = line.split('\t').map(str::to_string);
+            Some((columns.next()?, columns.next()?))
+        };
+        let Some((microphone, _)) = sources
+            .lines()
+            .filter_map(columns)
+            .find(|(_, name)| *name == microphone)
+        else {
+            return Err("The microphone is not there.".into());
+        };
+        // A client, then the source it records.
+        let outputs = list("source-outputs")?;
+        let mut recorded = outputs.lines().filter_map(columns);
+        Ok(recorded.any(|(_, source)| source == microphone))
+    }
+
     fn ask(
         &self,
         machine: &Machine,

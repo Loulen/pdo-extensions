@@ -259,10 +259,21 @@ impl Sounds {
         self.ready(id)?.speaker(&self.machine)
     }
 
-    fn ready(&self, id: &str) -> Option<Server> {
+    /// Whether something records the microphone of the session `id`: Claude
+    /// Code does as long as it is in a call. `None` when nothing tells.
+    /// Blocking.
+    pub fn is_recorded(&self, id: &str) -> Option<bool> {
+        self.ready(id)?.is_recorded(&self.machine).ok()
+    }
+
+    pub fn is_ready(&self, id: &str) -> bool {
         let room = self.room(id);
-        let ready = matches!(&*lock(&room.known), Some(known) if known.sound == Sound::Ready);
-        ready
+        let known = lock(&room.known);
+        matches!(&*known, Some(known) if known.sound == Sound::Ready)
+    }
+
+    fn ready(&self, id: &str) -> Option<Server> {
+        self.is_ready(id)
             .then(|| Server::given(self.folder_of(id), id))
             .flatten()
     }

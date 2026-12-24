@@ -1,49 +1,26 @@
 //! The page's event socket: a real WebSocket on the router served on a local
-//! port. The core says who calls; here, the header `x-actor` does.
+//! port.
 
 mod common;
 
 use std::time::Duration;
 
-use common::{action, ready, user, Pdo};
+use common::{action, ready, socket, user, Pdo, Socket};
 use futures_util::{SinkExt, StreamExt};
-use pdo_extension_kit::axum::extract::Request;
-use pdo_extension_kit::axum::middleware::{self, Next};
 use pdo_extension_kit::serde_json::{self, json, Value};
 use pdo_extension_kit::{
     Extension, HostedKind, HostedSession, HostedSessionChanged, HostedSessionForgotten,
     HostedState, ResourceKind, Verb,
 };
-use tokio::net::TcpStream;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
-
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// Serves `pdo` and connects each of `names` to its events.
 async fn connect<const N: usize>(pdo: &Pdo, names: [&str; N]) -> [Socket; N] {
-    let router =
-        pdo.router
-            .clone()
-            .layer(middleware::from_fn(|mut request: Request, next: Next| {
-                let name = request.headers()["x-actor"].to_str().unwrap().to_string();
-                request.extensions_mut().insert(user(&name));
-                next.run(request)
-            }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(async move { pdo_extension_kit::axum::serve(listener, router).await });
+    let address = pdo.serve().await;
     let mut sockets = Vec::new();
     for name in names {
-        let mut request = format!("ws://{address}/ext/room/v1/events")
-            .into_client_request()
-            .unwrap();
-        request
-            .headers_mut()
-            .insert("x-actor", name.parse().unwrap());
-        let (socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
-        sockets.push(socket);
+        let events = socket(address, name, "/v1/events", &[]).await;
+        sockets.push(events.unwrap());
     }
     // The upgrade answers before the daemon listens to the changes.
     tokio::time::sleep(Duration::from_millis(100)).await;

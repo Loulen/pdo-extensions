@@ -10,38 +10,69 @@
 //!   (`page`), for the frame of the Écran partagé and for a tab of its own;
 //! - `GET /v1/rights?project=<id>`: `{"open": <why it is refused, or null>}`;
 //! - `GET /v1/harness`, `POST /v1/harness` (« Add it »);
+//! - `GET /v1/rooms/{id}/call`, a WebSocket: takes part in its Appel, as below;
 //! - `GET /v1/events`, a WebSocket: `{"type": "rooms"}`, `{"type": "harness"}`,
 //!   `{"type": "resync"}`, each time something is to be read again; and
 //!   `{"type": "screen", "room": <id>, "revision": <number, or null>}` when a
 //!   Room shows something else (`null`: nothing any more). A `revision` grows
 //!   with each content: whoever keeps the last one seen, the page or anything
 //!   else in PDO, knows that there is a new one. `GET /v1/rooms` gives it too,
-//!   in `screen`.
+//!   in `screen`. And `{"type": "call", "room": <id>, "call": <as in GET
+//!   /v1/rooms, or null>}` each time an Appel changes, down to who speaks.
+//!
+//! The socket of an Appel takes `session` × `take_control` on the session of the
+//! Room, and a page of PDO: else 403, before the upgrade. Its binary messages
+//! are frames of 20 ms of raw sound, 16 bits, mono, 48 kHz (1920 bytes): what
+//! the Participant says, in one way, what it hears, in the other. The page sends
+//! them without a pause, even muted: ten seconds without a message, and it is
+//! gone. Its text messages:
+//!
+//! - from the page, `{"type": "mute", "muted": <bool>}`; `{"type": "calling"}`,
+//!   it asks Claude to join by its terminal, and `{"type": "not_called"}`, it
+//!   could not;
+//! - to the page, `{"type": "joined", "me": <the id of its Participant>, "call"}`
+//!   first, then `{"type": "call", "call"}` at each change and every two
+//!   seconds; `{"type": "over", "message"}` before Room closes: the place is
+//!   taken, the Room is terminated, the right is gone.
 
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{SinkExt, StreamExt};
 use pdo_extension_kit::axum::extract::rejection::JsonRejection;
 use pdo_extension_kit::axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use pdo_extension_kit::axum::extract::{FromRequestParts, Path, Query};
 use pdo_extension_kit::axum::http::request::Parts;
-use pdo_extension_kit::axum::http::{header, HeaderName, StatusCode};
+use pdo_extension_kit::axum::http::{header, HeaderMap, HeaderName, StatusCode};
 use pdo_extension_kit::axum::response::{IntoResponse, Response};
 use pdo_extension_kit::axum::routing::{delete, get, post};
 use pdo_extension_kit::axum::{Extension, Json, Router};
-use pdo_extension_kit::serde_json::{json, Value};
-use pdo_extension_kit::Actor;
+use pdo_extension_kit::serde_json::{self, json, Value};
+use pdo_extension_kit::{Actor, HostedSession};
 use serde::Deserialize;
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{mpsc, watch};
 
+use crate::call::{Seat, Told};
 use crate::error::RoomError;
-use crate::page;
-use crate::session::{Change, HarnessView, Room, Rooms};
+use crate::session::{Change, HarnessView, Room, Rooms, CLAUDE_LOOK};
+use crate::{origin, page};
 
 /// The page's module, under `/ext/room`.
 pub const BUNDLE_PATH: &str = "/room.js";
 /// The icon of the top bar, under `/ext/room`.
 pub const ICON_PATH: &str = "/icon.svg";
+
+/// How often a Participant is told the Appel, changed or not: its page knows by
+/// it that the connection holds.
+const BEAT: Duration = Duration::from_secs(2);
+/// How long a Participant may send nothing.
+const SILENCE: Duration = Duration::from_secs(10);
+/// How often its right is asked again, and how long the answer holds for whoever
+/// hears of an Appel.
+const RIGHT: Duration = Duration::from_secs(5);
 
 /// The Rooms, once the extension started: an installed extension gives its
 /// routes before that.
@@ -57,6 +88,7 @@ pub fn router(rooms: Started) -> Router {
         .route("/v1/rooms/{id}/relaunch", post(relaunch))
         .route("/v1/rooms/{id}/sound", post(check_sound))
         .route("/v1/rooms/{id}/page", get(page))
+        .route("/v1/rooms/{id}/call", get(join))
         .route("/v1/rights", get(rights))
         .route("/v1/harness", get(harness).post(add_harness))
         .route("/v1/events", get(events))
@@ -64,12 +96,12 @@ pub fn router(rooms: Started) -> Router {
 }
 
 /// Who calls, and the Rooms.
-struct Call {
+struct Caller {
     actor: Actor,
     rooms: Arc<Rooms>,
 }
 
-impl FromRequestParts<Started> for Call {
+impl FromRequestParts<Started> for Caller {
     type Rejection = RoomError;
 
     async fn from_request_parts(parts: &mut Parts, rooms: &Started) -> Result<Self, RoomError> {
@@ -103,8 +135,8 @@ async fn icon() -> impl IntoResponse {
     )
 }
 
-async fn list(call: Call) -> Json<Vec<Room>> {
-    Json(call.rooms.list(&call.actor))
+async fn list(caller: Caller) -> Json<Vec<Room>> {
+    Json(caller.rooms.list(&caller.actor))
 }
 
 #[derive(Deserialize)]
@@ -114,36 +146,36 @@ struct NewRoom {
 }
 
 async fn open(
-    call: Call,
+    caller: Caller,
     body: Result<Json<NewRoom>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Room>), RoomError> {
     let Json(new) = body.map_err(|e| RoomError::Invalid(e.body_text()))?;
-    let room = call
+    let room = caller
         .rooms
-        .open(&call.actor, &new.name, &new.project_id)
+        .open(&caller.actor, &new.name, &new.project_id)
         .await?;
     Ok((StatusCode::CREATED, Json(room)))
 }
 
-async fn terminate(call: Call, Path(id): Path<String>) -> Result<Json<Room>, RoomError> {
-    call.rooms.terminate(&call.actor, &id).await.map(Json)
+async fn terminate(caller: Caller, Path(id): Path<String>) -> Result<Json<Room>, RoomError> {
+    caller.rooms.terminate(&caller.actor, &id).await.map(Json)
 }
 
-async fn relaunch(call: Call, Path(id): Path<String>) -> Result<Json<Room>, RoomError> {
-    call.rooms.relaunch(&call.actor, &id).await.map(Json)
+async fn relaunch(caller: Caller, Path(id): Path<String>) -> Result<Json<Room>, RoomError> {
+    caller.rooms.relaunch(&caller.actor, &id).await.map(Json)
 }
 
-async fn check_sound(call: Call, Path(id): Path<String>) -> Result<Json<Room>, RoomError> {
-    call.rooms.check_sound(&call.actor, &id).await.map(Json)
+async fn check_sound(caller: Caller, Path(id): Path<String>) -> Result<Json<Room>, RoomError> {
+    caller.rooms.check_sound(&caller.actor, &id).await.map(Json)
 }
 
-async fn remove(call: Call, Path(id): Path<String>) -> Result<StatusCode, RoomError> {
-    call.rooms.delete(&call.actor, &id).await?;
+async fn remove(caller: Caller, Path(id): Path<String>) -> Result<StatusCode, RoomError> {
+    caller.rooms.delete(&caller.actor, &id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn page(call: Call, Path(id): Path<String>) -> Result<impl IntoResponse, RoomError> {
-    let (title, html) = call.rooms.page(&call.actor, &id)?;
+async fn page(caller: Caller, Path(id): Path<String>) -> Result<impl IntoResponse, RoomError> {
+    let (title, html) = caller.rooms.page(&caller.actor, &id)?;
     let headers = [
         (header::CONTENT_TYPE, "text/html; charset=utf-8"),
         (header::CONTENT_SECURITY_POLICY, page::POLICY),
@@ -164,31 +196,171 @@ struct RightsOf {
     project: String,
 }
 
-async fn rights(call: Call, Query(of): Query<RightsOf>) -> Json<Value> {
-    Json(json!({ "open": call.rooms.open_refusal(&call.actor, &of.project) }))
+async fn rights(caller: Caller, Query(of): Query<RightsOf>) -> Json<Value> {
+    Json(json!({ "open": caller.rooms.open_refusal(&caller.actor, &of.project) }))
 }
 
-async fn harness(call: Call) -> Json<HarnessView> {
-    Json(call.rooms.harness(&call.actor))
+/// What `seat`'s Participant says and asks, until it leaves.
+async fn listen(mut stream: SplitStream<WebSocket>, seat: &Seat) {
+    while let Ok(Some(Ok(message))) = tokio::time::timeout(SILENCE, stream.next()).await {
+        match message {
+            Message::Binary(frame) => seat.say(frame.to_vec()),
+            Message::Text(text) => match serde_json::from_str(&text) {
+                Ok(Asked::Mute { muted }) => seat.mute(muted),
+                Ok(Asked::Calling) => seat.claude_called(),
+                Ok(Asked::NotCalled) => seat.claude_not_called(),
+                Err(_) => {}
+            },
+            Message::Close(_) => break,
+            Message::Ping(_) | Message::Pong(_) => {}
+        }
+    }
 }
 
-async fn add_harness(call: Call) -> Result<Json<HarnessView>, RoomError> {
-    call.rooms.add_harness(&call.actor).map(Json)
+/// What a page asks in an Appel.
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Asked {
+    Mute { muted: bool },
+    Calling,
+    NotCalled,
 }
 
-async fn events(call: Call, upgrade: WebSocketUpgrade) -> Response {
-    upgrade.on_upgrade(move |socket| follow(socket, call))
+/// Ends when the caller may no longer take part in the Appel, with the reason.
+async fn until_refused(caller: &Caller, session: &HostedSession) -> String {
+    loop {
+        tokio::time::sleep(RIGHT).await;
+        let (rooms, actor, session) = (caller.rooms.clone(), caller.actor.clone(), session.clone());
+        let ask = tokio::task::spawn_blocking(move || rooms.call_refusal(&actor, &session));
+        if let Ok(Some(why)) = ask.await {
+            return why;
+        }
+    }
+}
+
+async fn harness(caller: Caller) -> Json<HarnessView> {
+    Json(caller.rooms.harness(&caller.actor))
+}
+
+async fn add_harness(caller: Caller) -> Result<Json<HarnessView>, RoomError> {
+    caller.rooms.add_harness(&caller.actor).map(Json)
+}
+
+async fn join(
+    caller: Caller,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response, RoomError> {
+    if origin::is_foreign(&headers, &caller.rooms.public_address().await) {
+        return Err(RoomError::Foreign);
+    }
+    let session = caller.rooms.to_call_in(&caller.actor, &id)?;
+    Ok(upgrade.on_upgrade(move |socket| take_part(socket, caller, session)))
+}
+
+/// A Participant in the Appel of `session`, until it leaves or may no longer
+/// stay.
+async fn take_part(socket: WebSocket, caller: Caller, session: HostedSession) {
+    let (mut sink, stream) = socket.split();
+    let person = caller.rooms.person(&caller.actor);
+    let over = match caller.rooms.calls().join(&session.id, person).await {
+        Err(why) => Some(why),
+        // Its seat goes with this, before the socket closes.
+        Ok((seat, heard, told)) => tokio::select! {
+            over = tell(&mut sink, &seat, heard, told) => over,
+            () = listen(stream, &seat) => None,
+            why = until_refused(&caller, &session) => Some(why),
+        },
+    };
+    let leave = async {
+        if let Some(message) = over {
+            let over = json!({ "type": "over", "message": message });
+            sink.send(Message::Text(over.to_string().into())).await?;
+        }
+        // It answers a Close too: without it, the browser counts a failure.
+        sink.close().await
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(1), leave).await;
+}
+
+/// Sends what a Participant hears and what it is told; why it is over, if it is
+/// not the connection.
+async fn tell(
+    sink: &mut SplitSink<WebSocket, Message>,
+    seat: &Seat,
+    mut heard: mpsc::Receiver<Vec<u8>>,
+    mut told: watch::Receiver<Told>,
+) -> Option<String> {
+    let call = told.borrow_and_update().call.clone();
+    let joined = json!({ "type": "joined", "me": seat.id, "call": call });
+    let mut message = Message::Text(joined.to_string().into());
+    let mut beat = tokio::time::interval(BEAT);
+    beat.reset();
+    loop {
+        sink.send(message).await.ok()?;
+        message = tokio::select! {
+            frame = heard.recv() => Message::Binary(frame?.into()),
+            _ = told.changed() => described(&mut told),
+            _ = beat.tick() => described(&mut told),
+        };
+        if let Some(why) = &told.borrow().over {
+            return Some(why.clone());
+        }
+    }
+}
+
+fn described(told: &mut watch::Receiver<Told>) -> Message {
+    let call = &told.borrow_and_update().call;
+    Message::Text(json!({ "type": "call", "call": call }).to_string().into())
+}
+
+async fn events(caller: Caller, upgrade: WebSocketUpgrade) -> Response {
+    upgrade.on_upgrade(move |socket| follow(socket, caller))
+}
+
+/// Whether a page may hear of the Appel of each Room, asked now and then: an
+/// Appel changes each time somebody speaks.
+#[derive(Default)]
+struct Rights(HashMap<String, (Instant, bool)>);
+
+impl Rights {
+    fn may_hear(&mut self, caller: &Caller, change: &Change) -> bool {
+        let ask = || caller.rooms.may_hear(&caller.actor, change);
+        let Change::Call(room, _) = change else {
+            return ask();
+        };
+        match self.0.get(room) {
+            Some((asked, may)) if asked.elapsed() < RIGHT => *may,
+            _ => {
+                let may = ask();
+                self.0.insert(room.clone(), (Instant::now(), may));
+                may
+            }
+        }
+    }
 }
 
 /// Tells the page what to read again, until either side leaves.
-async fn follow(mut socket: WebSocket, call: Call) {
-    let mut changes = call.rooms.changes();
+async fn follow(mut socket: WebSocket, caller: Caller) {
+    let mut changes = caller.rooms.changes();
+    let mut look = tokio::time::interval(CLAUDE_LOOK);
+    let mut rights = Rights::default();
     loop {
         tokio::select! {
+            _ = look.tick() => {
+                let rooms = caller.rooms.clone();
+                tokio::task::spawn_blocking(move || rooms.look_at_claude());
+            }
             change = changes.recv() => {
                 let message = match change {
-                    Ok(change) if !call.rooms.may_hear(&call.actor, &change) => continue,
-                    Ok(Change::Room(_) | Change::Sound(_)) => json!({ "type": "rooms" }),
+                    Ok(change) if !rights.may_hear(&caller, &change) => continue,
+                    Ok(Change::Room(_) | Change::Sound(_) | Change::Claude(_)) => {
+                        json!({ "type": "rooms" })
+                    }
+                    Ok(Change::Call(room, call)) => {
+                        json!({ "type": "call", "room": room, "call": call })
+                    }
                     Ok(Change::Screen { room, revision }) => {
                         json!({ "type": "screen", "room": room.id, "revision": revision })
                     }
@@ -205,7 +377,7 @@ async fn follow(mut socket: WebSocket, call: Call) {
                 Some(Ok(Message::Close(_))) => {
                     // Without its answer, the browser counts a failure. The
                     // answer is queued already: it remains to send it.
-                    let flush = futures_util::SinkExt::flush(&mut socket);
+                    let flush = SinkExt::flush(&mut socket);
                     let _ = tokio::time::timeout(Duration::from_secs(1), flush).await;
                     break;
                 }

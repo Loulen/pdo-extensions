@@ -10,28 +10,152 @@
 //! written: it relaunches with `--resume <id>`, and Claude Code ends at once
 //! when it finds none. The page learns it here too, from the command line and
 //! the environment of the relaunched session.
+//!
+//! Two more things, for the calls. Whether Claude Code waits for an answer in
+//! its terminal: to the core, a session that asks for an approval still runs,
+//! but Claude Code writes `"status": "waiting"` in `sessions/<its process>.json`.
+//! And whether « Voice requests while locked » is on, by the key
+//! `voiceRequestsWhileLocked` of `.claude.json`; absent, it is off. Both were
+//! read on 2.1.358, and are no contract: the page says nothing of what cannot be
+//! read, and reminds of the setting.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
 
 use pdo_extension_kit::serde_json::{self, Value};
+use serde::Serialize;
 
 use crate::processes;
+
+/// How often a file of a session that was not there is looked for: this reads
+/// every process of the machine.
+const SEARCH: Duration = Duration::from_secs(5);
 
 pub struct ClaudeConfig {
     /// The home folder of the sessions whose environment cannot be read.
     home: PathBuf,
     /// The sessions seen past the question: it is asked once.
     answered: Mutex<HashSet<String>>,
+    /// By session.
+    files: Mutex<HashMap<String, Files>>,
+}
+
+/// Whether Claude does what it is asked aloud, by the setting « Voice requests
+/// while locked » of its session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceRequests {
+    On,
+    Off,
+    /// The configuration of the session cannot be read.
+    Unknown,
+}
+
+/// The files of the Claude Code of a session.
+struct Files {
+    searched: Instant,
+    /// `sessions/<process>.json`, once it is there.
+    status: Option<PathBuf>,
+    /// `.claude.json`, once the environment of the session is read.
+    config: Option<PathBuf>,
+    /// What `config` said, and when it was written.
+    voice: Option<(SystemTime, VoiceRequests)>,
 }
 
 impl ClaudeConfig {
     pub fn under(home: &Path) -> Self {
         Self {
             home: home.to_path_buf(),
-            answered: Mutex::new(HashSet::new()),
+            answered: Mutex::default(),
+            files: Mutex::default(),
         }
+    }
+
+    /// Whether the Claude Code of the live session `id` waits for an answer in
+    /// its terminal. `false` when nothing tells.
+    pub fn waits(&self, id: &str) -> bool {
+        self.with_files(id, |files| {
+            let status = std::fs::read(files.status.as_ref()?).ok()?;
+            let status: Value = serde_json::from_slice(&status).ok()?;
+            Some(status["status"] == "waiting")
+        })
+        .unwrap_or_default()
+    }
+
+    /// Whether « Voice requests while locked » is on for the live session `id`.
+    pub fn voice_requests(&self, id: &str) -> VoiceRequests {
+        self.with_files(id, |files| {
+            let config = files.config.as_ref()?;
+            let written = std::fs::metadata(config).ok()?.modified().ok()?;
+            if files.voice.is_none_or(|(at, _)| at != written) {
+                // Half written, it is read again the next time.
+                let config = std::fs::read(config).ok()?;
+                let config: Value = serde_json::from_slice(&config).ok()?;
+                let on = config["voiceRequestsWhileLocked"] == true;
+                let voice = [VoiceRequests::Off, VoiceRequests::On][usize::from(on)];
+                files.voice = Some((written, voice));
+            }
+            files.voice
+        })
+        .map_or(VoiceRequests::Unknown, |(_, voice)| voice)
+    }
+
+    /// The session `id` ended.
+    pub fn forget(&self, id: &str) {
+        lock(&self.files).remove(id);
+    }
+
+    /// Reads something of the files of the session `id`, looked for again now
+    /// and then while one is not there.
+    fn with_files<T>(&self, id: &str, read: impl FnOnce(&mut Files) -> T) -> T {
+        let mut known = lock(&self.files);
+        let there = |file: &Option<PathBuf>| file.as_ref().is_some_and(|file| file.is_file());
+        let search = known.get(id).is_none_or(|files| {
+            !(there(&files.status) && there(&files.config)) && files.searched.elapsed() > SEARCH
+        });
+        if search {
+            known.insert(id.to_string(), self.search(id));
+        }
+        read(known.get_mut(id).expect("it was just put there"))
+    }
+
+    fn search(&self, id: &str) -> Files {
+        let mut files = Files {
+            searched: Instant::now(),
+            status: None,
+            config: None,
+            voice: None,
+        };
+        for process in processes::of_session(id) {
+            files.config.get_or_insert_with(|| {
+                let home = variable(&process.environment, "CLAUDE_CONFIG_DIR")
+                    .or_else(|| variable(&process.environment, "HOME"));
+                home.unwrap_or_else(|| self.home.clone())
+                    .join(".claude.json")
+            });
+            // The first one: Claude Code may run another in its turn.
+            let number = process.folder.file_name().unwrap_or_default();
+            let name = Path::new(number).with_extension("json");
+            let status = self
+                .folder(&process.environment)
+                .join("sessions")
+                .join(name);
+            if status.is_file() {
+                files.status = Some(status);
+                break;
+            }
+        }
+        files
+    }
+
+    /// The configuration folder of a Claude Code that has `environment`.
+    fn folder(&self, environment: &[u8]) -> PathBuf {
+        variable(environment, "CLAUDE_CONFIG_DIR").unwrap_or_else(|| {
+            let home = variable(environment, "HOME");
+            home.unwrap_or_else(|| self.home.clone()).join(".claude")
+        })
     }
 
     /// Whether the live session `id`, working in `cwd`, still asks if its
@@ -68,16 +192,17 @@ impl ClaudeConfig {
     pub fn resumes_a_conversation(&self, id: &str) -> Option<bool> {
         let (process, conversation) =
             processes::of_session(id).find_map(|p| resumed(&p.folder).map(|c| (p, c)))?;
-        let folder = variable(&process.environment, "CLAUDE_CONFIG_DIR").unwrap_or_else(|| {
-            let home = variable(&process.environment, "HOME");
-            home.unwrap_or_else(|| self.home.clone()).join(".claude")
-        });
+        let folder = self.folder(&process.environment);
         is_written(&folder.join("projects"), &conversation)
     }
 
     fn answered(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
-        self.answered.lock().unwrap_or_else(|e| e.into_inner())
+        lock(&self.answered)
     }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Whether `config` trusts `cwd`, by the rule of Claude Code (observed on

@@ -27,8 +27,8 @@ serde.workspace = true
 # The parser the core reads the harness descriptors with: what Room checks is
 # what the core will read.
 serde_yaml.workspace = true
-# The page's event socket.
-tokio = { version = "1", features = ["sync", "macros", "time"] }
+# The page's event socket, the calls and the programs that carry their sound.
+tokio = { version = "1", features = ["sync", "macros", "time", "rt", "process", "io-util"] }
 futures-util.workspace = true
 # When a session ended, as the core writes it.
 chrono.workspace = true

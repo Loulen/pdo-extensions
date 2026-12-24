@@ -20,6 +20,10 @@ pub enum RoomError {
     /// Relaunched, the Room has no conversation to go on with, and the caller
     /// may not start it anew.
     NoConversation,
+    /// No Appel in a Room that is over.
+    Terminated,
+    /// A page of another site asks to take part in an Appel.
+    Foreign,
     /// The Room shows no page Claude wrote.
     NoPage,
     /// What Claude shows could not be written on the disk.
@@ -74,6 +78,16 @@ impl RoomError {
                 "no_conversation",
                 "This room has no conversation to go on with. Delete it, then open a new one."
                     .into(),
+            ),
+            Self::Terminated => (
+                StatusCode::CONFLICT,
+                "terminated",
+                "This room is terminated.".into(),
+            ),
+            Self::Foreign => (
+                StatusCode::FORBIDDEN,
+                "foreign",
+                "A call is joined from PDO, not from another site.".into(),
             ),
             Self::NoPage => (
                 StatusCode::NOT_FOUND,
