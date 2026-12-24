@@ -31,7 +31,7 @@ const LEAVES = 2500;
 const JOINS = 4000;
 
 export interface CurrentCall {
-  room: Pick<Room, "id" | "name" | "project_name">;
+  room: Pick<Room, "id" | "name" | "project_name" | "mine">;
   /** `leaving`: the microphone is off, Claude is being told. */
   phase: "starting" | "in" | "leaving";
   /** My id among the Participants, once I am one. */
@@ -126,8 +126,13 @@ export class RoomCall {
     this.set({ notice: null });
   }
 
+  /** `room` is called again. What went wrong in another one still holds. */
+  private forgetNotice(room: string) {
+    if (this.state.notice?.room === room) this.dismissNotice();
+  }
+
   /** « Call »: my microphone, then the call of the Room, then Claude. */
-  async start({ id, name, project_name }: CurrentCall["room"]) {
+  async start({ id, name, project_name, mine }: CurrentCall["room"]) {
     if (this.line) return;
     const line: Line = {
       over: new AbortController(),
@@ -140,7 +145,8 @@ export class RoomCall {
       watchers: new Set(),
     };
     this.line = line;
-    this.set({ current: { room: { id, name, project_name }, phase: "starting", me: null, muted: false, call: null }, notice: null });
+    this.set({ current: { room: { id, name, project_name, mine }, phase: "starting", me: null, muted: false, call: null } });
+    this.forgetNotice(id);
     try {
       const sound = await this.means.media.open(
         (frame) => this.say(line, frame),
@@ -222,7 +228,7 @@ export class RoomCall {
     const line = this.line;
     const current = this.state.current;
     if (!line || !current || line.calling || line.over.signal.aborted) return;
-    this.set({ notice: null });
+    this.forgetNotice(current.room.id);
     this.tell(line, { type: "calling" });
     line.calling = this.means.terminal
       .startCall(current.room.id, line.over.signal)
@@ -235,9 +241,13 @@ export class RoomCall {
       .finally(() => (line.calling = null));
   }
 
-  /** « Hang up »: my microphone first, whatever happens to the rest. */
+  /** « Hang up »: my microphone first, whatever happens to the rest. Done once
+   *  the call is over, even when it was being left already. */
   async hangUp() {
-    if (this.line) await this.leave(this.line, null);
+    const line = this.line;
+    if (!line) return;
+    await this.leave(line, null);
+    while (this.line === line) await this.until(line, () => false, LEAVES);
   }
 
   /** Leaves with Claude, then says why, if it was not asked. */

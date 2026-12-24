@@ -143,9 +143,13 @@ impl Extension for Room {
     fn ui(&self) -> Option<UiContributions> {
         let page = UiContribution::page(UiLocation::TopbarEnd, ID, NAME, "RoomPage")
             .with_icon(format!("/ext/{ID}{}", http::ICON_PATH));
+        // It shows only during an Appel, on the other screens.
+        let bar =
+            UiContribution::decoration(UiLocation::AppBanner, "call-bar", "Call bar", "CallBar");
         Some(
             UiContributions::bundle(format!("/ext/{ID}{}", http::BUNDLE_PATH), REACT_MAJOR)
                 .contribute(page)
+                .contribute(bar)
                 .importing_ui_module(),
         )
     }

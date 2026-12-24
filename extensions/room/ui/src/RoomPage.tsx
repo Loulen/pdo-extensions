@@ -10,13 +10,14 @@ import CallBanners from "./call/CallBanners";
 import { CallCommands, HangUp } from "./call/CallCommands";
 import CallPanel from "./call/CallPanel";
 import InCall from "./call/InCall";
+import { useInSight } from "./call/sight";
 import { useCall } from "./call/useCall";
 import ClaudePane from "./ClaudePane";
 import HarnessSetup from "./HarnessSetup";
 import { deepLink, groupRooms, isLive } from "./model";
 import NewRoomDialog from "./NewRoomDialog";
 import Notice from "./Notice";
-import { PanelRail, usePanelHotkeys, useStored } from "./panels";
+import { CLAUDE_FOLDED, PanelRail, usePanelHotkeys, useStored } from "./panels";
 import { insideSharedScreen } from "./pdoScreen";
 import RoomList, { type RoomGestures } from "./RoomList";
 import SharedScreen from "./SharedScreen";
@@ -50,9 +51,6 @@ export default function RoomPage(props: RoomPageProps) {
 
 function Rooms({ context, navigate, shell, api = httpApi, call = roomCall }: RoomPageProps) {
   const { current } = useCall(call);
-  // Until a bar shows the call on the other screens: no microphone stays open
-  // without its button in sight.
-  useEffect(() => () => void call.hangUp(), [call]);
   const { rooms: read, projects, harness, openRefusals, failed, reload, addHarness, checkHarness } = useRooms(api);
   // Of my own call, what its socket says is the last word.
   const rooms = useMemo(
@@ -76,6 +74,7 @@ function Rooms({ context, navigate, shell, api = httpApi, call = roomCall }: Roo
   });
   const room = rooms?.find((r) => r.id === selected) ?? null;
   const live = !!room && isLive(room);
+  useInSight(room);
 
   // Nothing tells that Claude's first question was answered.
   const poll = live && (room.first_question || room.state === "starting");
@@ -147,7 +146,7 @@ function Rooms({ context, navigate, shell, api = httpApi, call = roomCall }: Roo
 
   // --------------------------------------------------------------- the panels
   const [listFolded, setListFolded] = useStored("pdo-room-list-folded", "");
-  const [claudeFolded, setClaudeFolded] = useStored("pdo-room-claude-folded", "");
+  const [claudeFolded, setClaudeFolded] = useStored(CLAUDE_FOLDED, "");
   const toggleList = () => setListFolded(listFolded ? "" : "1");
   const toggleClaude = () => setClaudeFolded(claudeFolded ? "" : "1");
   usePanelHotkeys(toggleList, () => live && toggleClaude());

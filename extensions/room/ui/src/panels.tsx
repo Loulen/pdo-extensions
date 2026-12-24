@@ -10,6 +10,17 @@ import { cn } from "./cn";
 type Side = "left" | "right";
 const KEY = { left: "[", right: "]" } as const;
 
+/** Whether Claude's pane is folded, in this browser. */
+export const CLAUDE_FOLDED = "pdo-room-claude-folded";
+
+export function store(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Full, or refused.
+  }
+}
+
 /** A value this browser keeps; for the page only when it cannot. */
 export function useStored(key: string, initial: string): [string, (value: string) => void] {
   const [value, setValue] = useState(() => {
@@ -19,18 +30,14 @@ export function useStored(key: string, initial: string): [string, (value: string
       return initial;
     }
   });
-  const store = useCallback(
+  const change = useCallback(
     (next: string) => {
       setValue(next);
-      try {
-        localStorage.setItem(key, next);
-      } catch {
-        // Full, or refused.
-      }
+      store(key, next);
     },
     [key],
   );
-  return [value, store];
+  return [value, change];
 }
 
 /** The side a key folds; none while typing, in a dialog, or with a modifier. */

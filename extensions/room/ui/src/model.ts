@@ -17,6 +17,18 @@ export const CLAUDE_IN_CALL: Record<Call["claude"], string> = {
   ended: "Call ended",
 };
 
+/** The colour of what is not business as usual. */
+export const CLAUDE_TONE: Partial<Record<Call["claude"], string>> = { waiting: "text-st-await", ended: "text-st-failed" };
+
+/** How somebody is named where there is little room; their avatar has the whole name. */
+export const firstName = (name: string) => name.trim().split(/\s+/)[0];
+
+/** Where the voices of a call go, and with whose rights Claude does what is asked. */
+export const accountUsed = ({ mine }: Pick<Room, "mine">) => ({
+  label: `Voices go to Anthropic through ${mine ? "your Claude account" : "the Claude account of the person who launched this room"}.`,
+  description: `What anyone asks in the call runs with ${mine ? "your" : "their"} rights.`,
+});
+
 export interface Group extends Project {
   rooms: Room[];
 }
@@ -33,8 +45,11 @@ export function groupRooms(rooms: Room[], projects: Project[]): Group[] {
   return [...groups.values()];
 }
 
+/** The page of a Room, within PDO. */
+export const roomLink = (id: string) => `#/ext/room/topbar/end/${encodeURIComponent(id)}`;
+
 /** The address of a Room: its page's, opened on it. */
-export const deepLink = (id: string) => `${window.location.origin}/#/ext/room/topbar/end/${encodeURIComponent(id)}`;
+export const deepLink = (id: string) => `${window.location.origin}/${roomLink(id)}`;
 
 const KEYBOARD = "Until then, work with Claude in the terminal.";
 

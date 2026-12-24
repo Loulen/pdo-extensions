@@ -182,13 +182,12 @@ describe("hanging up", () => {
     expect(sockets[0].closed).toBe(true);
   });
 
-  it("happens when I leave the page", async () => {
-    const { page, media, terminal, tell, sockets, room } = await inCall();
+  it("does not happen when I leave the page", async () => {
+    const { page, media, terminal, sockets, room } = await inCall();
     page.unmount();
-    expect(media.live).toBeNull();
-    await waitFor(() => expect(terminal.done.at(-1)).toBe(`hang up ${room.id}, microphone off`));
-    tell("ended");
-    await waitFor(() => expect(sockets[0].closed).toBe(true));
+    expect(media.live).not.toBeNull();
+    expect(terminal.done).toEqual([`call ${room.id}`]);
+    expect(sockets[0].closed).toBe(false);
   });
 
   it("stops everything when the call is cut, or over", async () => {
@@ -335,13 +334,77 @@ describe("what stands in the way", () => {
     expect(screen.getByText(/^Chloé Petit is in the call/)).toBeInTheDocument();
   });
 
-  it("holds one call at a time", async () => {
-    const { api } = await inCall();
-    api.add("Canvas bugs");
-    act(() => api.socket.deliver({ type: "rooms" }));
+});
+
+describe("calling in another room", () => {
+  /** In the call of « Release planning », « Canvas bugs » on screen, and Call clicked there. */
+  async function callThere() {
+    const scene = await inCall();
+    const other = scene.api.add("Canvas bugs");
+    act(() => scene.api.socket.deliver({ type: "rooms" }));
     await user.click(await within(list()).findByRole("button", { name: "Canvas bugs" }));
-    await user.hover(button("Call"));
-    expect(screen.getByRole("tooltip")).toHaveTextContent("You are in a call in “Release planning”. Hang up first.");
+    // My call stays in sight, Call just above it.
     expect(card()).toHaveTextContent("Release planning");
+    await user.click(button("Call"));
+    return { ...scene, other };
+  }
+  const dialog = () => screen.getByRole("dialog", { name: "Hang up “Release planning”?" });
+
+  it("changes nothing until I confirm", async () => {
+    const { sockets, media, terminal } = await callThere();
+    expect(dialog()).toHaveTextContent("You can be in one call at a time. Claude leaves that one with you.");
+    await user.click(within(dialog()).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(card()).toHaveTextContent("Release planning");
+    expect(media.live).not.toBeNull();
+    expect(terminal.done).toHaveLength(1);
+    expect(sockets).toHaveLength(1);
+  });
+
+  it("hangs up the first one, then calls", async () => {
+    const { sockets, tell, join, terminal, room, other } = await callThere();
+    await user.click(within(dialog()).getByRole("button", { name: "Hang up and call here" }));
+    expect(terminal.done.at(-1)).toBe(`hang up ${room.id}, microphone off`);
+    expect(sockets).toHaveLength(1);
+    act(() => tell("ended"));
+    await waitFor(() => expect(sockets).toHaveLength(2));
+    expect(sockets[0].closed).toBe(true);
+    expect(sockets[1].path).toBe(`/call/${other.id}`);
+    await act(async () => join());
+    expect(terminal.done.at(-1)).toBe(`call ${other.id}`);
+    expect(card()).toHaveTextContent("Canvas bugs");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("names who stays", async () => {
+    const { sockets } = await callThere();
+    const people = (...names: string[]) => [ME, ...names.map((name, i) => ({ ...ME, id: `other-${i}`, name }))];
+    act(() => sockets[0].deliver({ type: "call", call: { claude: "listening", participants: people("Bob Leroy") } }));
+    expect(dialog()).toHaveTextContent("Bob stays in it with Claude.");
+    act(() => sockets[0].deliver({ type: "call", call: { claude: "listening", participants: people("Bob Leroy", "Chloé Petit") } }));
+    expect(dialog()).toHaveTextContent("Bob and Chloé stay in it with Claude.");
+  });
+
+  it("asks nothing more once the first call is over", async () => {
+    const { sockets, media } = await callThere();
+    act(() => sockets[0].to("hors_ligne"));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(media.live).toBeNull();
+    await user.click(button("Call"));
+    await waitFor(() => expect(sockets).toHaveLength(2));
+  });
+
+  it("waits while I am hanging up", async () => {
+    const { tell } = await inCall().then(async (scene) => {
+      scene.api.add("Canvas bugs");
+      act(() => scene.api.socket.deliver({ type: "rooms" }));
+      await user.click(await within(list()).findByRole("button", { name: "Canvas bugs" }));
+      return scene;
+    });
+    await user.click(button("Hang up"));
+    await user.hover(button("Call"));
+    expect(screen.getByRole("tooltip")).toHaveTextContent("You are hanging up “Release planning”.");
+    act(() => tell("ended"));
+    await waitFor(() => expect(button("Call")).not.toHaveAttribute("aria-disabled", "true"));
   });
 });
