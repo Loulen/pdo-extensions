@@ -5,9 +5,7 @@ bar lists the rooms of the Projects you may read; a room shows Claude's terminal
 the centre the shared screen, where Claude shows a page, a screen of PDO or a website to everyone in
 the room.
 
-Room is in progress: a call that goes on while you visit the other screens of PDO comes next. It is
-**not published** for now (`"publish": false` in `extension.json`): install it from a
-build.
+Room is **not published** for now (`"publish": false` in `extension.json`): install it from a build.
 
 ## Install from a build
 
@@ -96,13 +94,19 @@ During the call:
 - **Mute** is for your microphone only. **Pause Claude** is for the whole room: Claude hears nobody
   until somebody resumes it, and people still hear each other. Its line says who paused it.
 - **Hang up** turns your microphone off at once. The others stay, with Claude; the last one to hang up
-  ends Claude's call. If Claude does not leave, the page says how to end its call by hand. Leaving the
-  Room screen hangs up too.
+  ends Claude's call. If Claude does not leave, the page says how to end its call by hand.
+- **The call follows you in PDO.** On every other screen, a bar under the top bar says which room you
+  are in and what Claude does, with the same buttons; the name of the room takes you back to it.
+  **Answer in the room** leads to Claude's terminal when it waits for you, and **Claude is showing
+  something** to what it put on the shared screen since you left.
+- Reloading or closing the tab leaves the call. When nobody else is in it, Claude's call stays open and
+  hears silence. The room shows it: **Join call**, or **End Claude's call**.
+- A link that would replace the page of PDO, such as the Review page of a Run, opens in another tab
+  during a call: the bar is not there, the call goes on in the first one.
 - When Claude's call ends by itself, its line says **Call ended**, and **Call Claude again** brings
   it back. Meanwhile, people still hear each other.
-- When the last one closes their tab without hanging up, Claude's call stays open and hears silence.
-  The room shows it: join it, or **End Claude's call**.
-- One browser is one person in the call. In two tabs, you hear yourself.
+- One call at a time in a tab: calling in another room offers to hang up the first one.
+- One tab is one person in the call. In two tabs, you hear yourself.
 - On the machine that runs PDO, a voice takes about 130 ms from one browser to another, 50 of them in
   Room; a network adds its own delay. A slow connection makes holes in the sound of whoever has it,
   and delays nobody else.
@@ -178,8 +182,9 @@ The call: `/ext/room/v1/rooms/<id>/call` is a WebSocket, whose messages `src/htt
 with the key that the same address gives without an upgrade, or says there why not. Sound is
 16-bit mono PCM at 48 kHz, in frames of 20 ms, both ways. `src/call/mod.rs` mixes the voices, for each
 one without its own, and decides which page starts or ends Claude's call: a page never does on its own.
-`ui/src/call/call.ts` holds the call of the
-tab outside every component, and `CallCommands.tsx` its buttons, for any screen that shows it.
+`ui/src/call/call.ts` holds the call of the tab outside every component, and `CallCommands.tsx` its
+buttons, for any screen that shows it: `CallBar.tsx` is the bar of the other screens, and `sight.ts`
+knows what of Room is on screen.
 `ui/src/call/terminal.ts` types in Claude's terminal: it relies on the core's terminal socket and on
 the way Claude Code draws its prompt, which are **out of contract**. All of it stays in that file.
 

@@ -7,7 +7,6 @@ import { cn } from "../cn";
 import { claudeInCall } from "../model";
 
 const LINE = "flex h-[27px] w-full items-center gap-2 rounded pr-2 pl-[26px] text-left text-text-2";
-const TONE = { awaiting: "text-st-await", failed: "text-st-failed" };
 
 /** `me`: my id there, when I am in it. */
 export default function Participants({ room, call, me, onClaude }: { room: string; call: Call; me: string | null; onClaude: () => void }) {
@@ -19,7 +18,7 @@ export default function Participants({ room, call, me, onClaude }: { room: strin
         <button type="button" title="Show Claude's terminal" onClick={onClaude} className={cn(LINE, "hover:bg-hover")}>
           <Avatar name="Claude" kind="agent" size={24} off={claude === "ended" || !!call.paused_by} present={claude === "speaking"} />
           <span className="flex-1">Claude</span>
-          <span className={cn("truncate text-xs", tone ? TONE[tone] : "text-text-3")}>{label}</span>
+          <span className={cn("truncate text-xs", tone)}>{label}</span>
         </button>
       </li>
       {call.participants.map((p) => (

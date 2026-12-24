@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ApiError, type Room } from "../api";
 import RoomPage from "../RoomPage";
 import { FakeApi } from "../test/fakeApi";
-import { BOB, fakeCall } from "../test/fakeCall";
+import { BOB, ME, fakeCall } from "../test/fakeCall";
 
 const user = userEvent.setup();
 
@@ -186,13 +186,12 @@ describe("hanging up", () => {
     expect(sockets[0].closed).toBe(true);
   });
 
-  it("happens when I leave the page", async () => {
-    const { page, media, terminal, tell, sockets, room } = await inCall();
+  it("does not happen when I leave the page", async () => {
+    const { page, media, terminal, sockets, room } = await inCall();
     page.unmount();
-    expect(media.live).toBeNull();
-    await waitFor(() => expect(terminal.done.at(-1)).toBe(`hang up ${room.id}, microphone off`));
-    tell("ended");
-    await waitFor(() => expect(sockets[0].closed).toBe(true));
+    expect(media.live).not.toBeNull();
+    expect(terminal.done).toEqual([`call ${room.id}`]);
+    expect(sockets[0].closed).toBe(false);
   });
 
   it("stops everything when the call is cut, or over", async () => {
@@ -321,15 +320,90 @@ describe("what stands in the way", () => {
     expect(participants()).toHaveTextContent("Bob Leroy");
     expect(participants()).not.toHaveTextContent("You");
   });
+});
 
-  it("holds one call at a time", async () => {
-    const { api } = await inCall();
-    api.add("Canvas bugs");
-    act(() => api.socket.deliver({ type: "rooms" }));
+describe("calling in another room", () => {
+  /** In the call of « Release planning », « Canvas bugs » on screen, and Call clicked there. */
+  async function callThere() {
+    const scene = await inCall();
+    const other = scene.api.add("Canvas bugs");
+    act(() => scene.api.socket.deliver({ type: "rooms" }));
     await user.click(await within(list()).findByRole("button", { name: "Canvas bugs" }));
-    await user.hover(button("Call"));
-    expect(screen.getByRole("tooltip")).toHaveTextContent("You are in a call in “Release planning”. Hang up first.");
+    // My call stays in sight, Call just above it.
     expect(card()).toHaveTextContent("Release planning");
+    await user.click(button("Call"));
+    return { ...scene, other };
+  }
+  const dialog = () => screen.getByRole("dialog", { name: "Hang up “Release planning”?" });
+
+  it("changes nothing until I confirm", async () => {
+    const { sockets, media, terminal } = await callThere();
+    expect(dialog()).toHaveTextContent("You can be in one call at a time. Claude leaves that one with you.");
+    await user.click(within(dialog()).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(card()).toHaveTextContent("Release planning");
+    expect(media.live).not.toBeNull();
+    expect(terminal.done).toHaveLength(1);
+    expect(sockets).toHaveLength(1);
+  });
+
+  it("hangs up the first one, then calls", async () => {
+    const { sockets, tell, join, terminal, room, other } = await callThere();
+    await user.click(within(dialog()).getByRole("button", { name: "Hang up and call here" }));
+    expect(terminal.done.at(-1)).toBe(`hang up ${room.id}, microphone off`);
+    expect(sockets).toHaveLength(1);
+    act(() => tell("ended"));
+    await waitFor(() => expect(sockets).toHaveLength(2));
+    expect(sockets[0].closed).toBe(true);
+    expect(sockets[1].path).toBe(`/call/${other.id}`);
+    await act(async () => join());
+    expect(terminal.done.at(-1)).toBe(`call ${other.id}`);
+    expect(card()).toHaveTextContent("Canvas bugs");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("names who stays", async () => {
+    const { sockets } = await callThere();
+    const people = (...names: string[]) => [ME, ...names.map((name, i) => ({ ...ME, id: `other-${i}`, name }))];
+    act(() => sockets[0].deliver({ type: "call", call: { claude: "listening", paused_by: null, participants: people("Bob Leroy") } }));
+    expect(dialog()).toHaveTextContent("Bob stays in it with Claude.");
+    act(() => sockets[0].deliver({ type: "call", call: { claude: "listening", paused_by: null, participants: people("Bob Leroy", "Chloé Petit") } }));
+    expect(dialog()).toHaveTextContent("Bob and Chloé stay in it with Claude.");
+  });
+
+  it("leaves Claude to who stays in the first one", async () => {
+    const { sockets, tell, terminal, around, other } = await callThere();
+    around.others = [BOB];
+    act(() => tell("listening"));
+    const before = terminal.done.length;
+    await user.click(within(dialog()).getByRole("button", { name: "Hang up and call here" }));
+    await waitFor(() => expect(sockets).toHaveLength(2));
+    expect(sockets[0].closed).toBe(true);
+    expect(sockets[1].path).toBe(`/call/${other.id}`);
+    expect(terminal.done).toHaveLength(before);
+  });
+
+  it("asks nothing more once the first call is over", async () => {
+    const { sockets, media } = await callThere();
+    act(() => sockets[0].to("hors_ligne"));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(media.live).toBeNull();
+    await user.click(button("Call"));
+    await waitFor(() => expect(sockets).toHaveLength(2));
+  });
+
+  it("waits while I am hanging up", async () => {
+    const { tell } = await inCall().then(async (scene) => {
+      scene.api.add("Canvas bugs");
+      act(() => scene.api.socket.deliver({ type: "rooms" }));
+      await user.click(await within(list()).findByRole("button", { name: "Canvas bugs" }));
+      return scene;
+    });
+    await user.click(button("Hang up"));
+    await user.hover(button("Call"));
+    expect(screen.getByRole("tooltip")).toHaveTextContent("You are hanging up “Release planning”.");
+    act(() => tell("ended"));
+    await waitFor(() => expect(button("Call")).not.toHaveAttribute("aria-disabled", "true"));
   });
 });
 
@@ -340,13 +414,13 @@ describe("with several people", () => {
     const launched_by = { actor: BOB.actor, name: BOB.name, avatar_url: null };
     const room = api.add("Release planning", { mine: false, launched_by, call: { claude, paused_by: null, participants: [BOB] } });
     const fake = fakeCall();
-    fake.room.others = [BOB];
+    fake.around.others = [BOB];
     const scene = await open(api, room, fake);
     const before = within(list()).getByRole("region", { name: "Call" }).textContent;
     await user.click(button("Join call"));
     await waitFor(() => expect(scene.sockets).toHaveLength(1));
     await act(async () => scene.join(claude));
-    return { ...scene, api, room: { ...room, ...fake.room }, others: fake.room, before };
+    return { ...scene, api, room, before };
   }
 
   it("says whose account hears me before I join, and does not call Claude again", async () => {
@@ -357,8 +431,8 @@ describe("with several people", () => {
   });
 
   it("shows who is muted, without muting me", async () => {
-    const { others, tell } = await withBob();
-    others.others = [{ ...BOB, muted: true }];
+    const { around, tell } = await withBob();
+    around.others = [{ ...BOB, muted: true }];
     act(() => tell("listening"));
     const [, bob, me] = within(participants()).getAllByRole("listitem");
     expect(within(bob).getByRole("img", { name: "Muted" })).toBeInTheDocument();
@@ -367,11 +441,11 @@ describe("with several people", () => {
   });
 
   it("puts Claude on pause for everyone, and says who did", async () => {
-    const { others, tell, sockets } = await withBob();
+    const { around, tell, sockets } = await withBob();
     expect(button("Pause Claude")).toHaveAttribute("aria-pressed", "false");
     await user.click(button("Pause Claude"));
     expect(sockets[0].sent.at(-1)).toEqual({ type: "pause", paused: true });
-    others.paused_by = BOB;
+    around.paused_by = BOB;
     act(() => tell("listening"));
     expect(participants()).toHaveTextContent("ClaudePaused by Bob");
     expect(button("Resume Claude")).toHaveAttribute("aria-pressed", "true");
@@ -398,8 +472,8 @@ describe("with several people", () => {
   });
 
   it("ends the call of Claude when they left just before me", async () => {
-    const { terminal, others, tellWithoutMe, room } = await withBob();
-    others.others = [];
+    const { terminal, around, tellWithoutMe, room } = await withBob();
+    around.others = [];
     await user.click(button("Hang up"));
     await waitFor(() => expect(terminal.done).toEqual([`hang up ${room.id}, microphone off`]));
     expect(card()).toHaveTextContent("Alice MartinHanging up…");

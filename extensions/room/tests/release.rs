@@ -31,13 +31,15 @@ fn the_description_names_the_extension_of_the_code() {
 }
 
 #[test]
-fn the_page_is_the_room_of_the_top_bar() {
+fn the_page_is_the_room_of_the_top_bar_and_the_call_has_a_bar_on_every_screen() {
     let ui = serde_json::to_string(&Room::default().ui().unwrap()).unwrap();
     for part in [
         "/ext/room/room.js",
         "/ext/room/icon.svg",
         "topbar/end",
         "RoomPage",
+        "app/banner",
+        "CallBar",
     ] {
         assert!(ui.contains(part), "{part} in {ui}");
     }

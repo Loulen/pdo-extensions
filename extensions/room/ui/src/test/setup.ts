@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach } from "vitest";
 import { cleanup, configure } from "@testing-library/react";
+import { forgetSight } from "../call/sight";
 import { copied, sockets, toasts } from "./extensionUi";
 
 // One second is too short on a loaded machine.
@@ -18,4 +19,5 @@ afterEach(() => {
   toasts.length = 0;
   sockets.length = 0;
   localStorage.clear();
+  forgetSight();
 });

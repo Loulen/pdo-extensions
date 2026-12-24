@@ -16,20 +16,38 @@ const CLAUDE_IN_CALL: Record<Call["claude"], string> = {
   ended: "Call ended",
 };
 
-/** What Claude does in a call, as its line in the list says it. On pause, it
- *  still asks for an approval, or leaves. */
-export function claudeInCall({ claude, paused_by }: Call): { label: string; tone: "awaiting" | "failed" | null } {
-  if (claude === "ended") return { label: CLAUDE_IN_CALL.ended, tone: "failed" };
-  if (claude === "waiting") return { label: CLAUDE_IN_CALL.waiting, tone: "awaiting" };
-  if (paused_by) return { label: `Paused by ${firstName(paused_by)}`, tone: "awaiting" };
-  return { label: CLAUDE_IN_CALL[claude], tone: null };
+/** The colour of what is not business as usual. */
+const TONE: Partial<Record<Call["claude"], string>> = { waiting: "text-st-await", ended: "text-st-failed" };
+
+/** What Claude does in a call, and its colour, as the list and the bar say it.
+ *  On pause, it still asks for an approval, or leaves. */
+export function claudeInCall({ claude, paused_by }: Pick<Call, "claude" | "paused_by">): { label: string; tone: string } {
+  if (paused_by && claude !== "ended" && claude !== "waiting") {
+    return { label: `Paused by ${firstName(paused_by)}`, tone: "text-st-await" };
+  }
+  return { label: CLAUDE_IN_CALL[claude], tone: TONE[claude] ?? "text-text-3" };
 }
 
 /** Claude is in its call, and nobody else. */
 export const isLeftOpen = (call: Call | null) => call?.participants.length === 0;
 
-/** « Bob » for Bob Leroy; whoever is no person of the instance has no first name. */
-export const firstName = ({ actor, name }: Person) => (actor.kind === "identified" ? name.split(" ")[0] : name);
+/** « Bob » for Bob Leroy, where there is little room; whoever is no person of
+ *  the instance has no first name. */
+export const firstName = ({ actor, name }: Person) => (actor.kind === "identified" ? name.trim().split(/\s+/)[0] : name);
+
+/** Whose account hears a call, and with whose rights Claude does what is asked. */
+export function accountUsed({ mine, launched_by: by }: Pick<Room, "mine" | "launched_by">): { label: string; description: string } {
+  if (mine) {
+    return {
+      label: "Voices go to Anthropic through your Claude account.",
+      description: "What anyone asks in the call runs with your rights.",
+    };
+  }
+  return {
+    label: `Your voice goes to Anthropic through ${by ? `${by.name}'s Claude account` : "the Claude account of the person who launched this room"}.`,
+    description: `What you ask runs with ${by ? `${firstName(by)}'s` : "their"} rights.`,
+  };
+}
 
 export interface Group extends Project {
   rooms: Room[];
@@ -47,8 +65,11 @@ export function groupRooms(rooms: Room[], projects: Project[]): Group[] {
   return [...groups.values()];
 }
 
+/** The page of a Room, within PDO. */
+export const roomLink = (id: string) => `#/ext/room/topbar/end/${encodeURIComponent(id)}`;
+
 /** The address of a Room: its page's, opened on it. */
-export const deepLink = (id: string) => `${window.location.origin}/#/ext/room/topbar/end/${encodeURIComponent(id)}`;
+export const deepLink = (id: string) => `${window.location.origin}/${roomLink(id)}`;
 
 const KEYBOARD = "Until then, work with Claude in the terminal.";
 

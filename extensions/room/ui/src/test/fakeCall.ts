@@ -82,14 +82,14 @@ export function fakeCall() {
   });
   const say = (message: object) => sockets.at(-1)!.deliver(message);
   /** The others in the call, and who put Claude on pause. */
-  const room: { others: Participant[]; paused_by: Person | null } = { others: [], paused_by: null };
+  const around: { others: Participant[]; paused_by: Person | null } = { others: [], paused_by: null };
   const told = (claude: Call["claude"], me: Partial<Participant>[]): Call => ({
     claude,
-    paused_by: room.paused_by,
-    participants: [...room.others, ...me.map((change) => ({ ...ME, ...change }))],
+    paused_by: around.paused_by,
+    participants: [...around.others, ...me.map((change) => ({ ...ME, ...change }))],
   });
   return {
-    room,
+    around,
     call,
     media,
     terminal,
@@ -98,10 +98,10 @@ export function fakeCall() {
     /** The daemon lets me in; first, I am asked to call Claude. */
     join: (claude: Call["claude"] = "joining") => {
       const socket = sockets.at(-1)!;
-      socket.onText = ({ type }) => type === "leaving" && say({ type, last: room.others.length === 0 && claude !== "ended" });
+      socket.onText = ({ type }) => type === "leaving" && say({ type, last: around.others.length === 0 && claude !== "ended" });
       socket.to("ouvert");
       say({ type: "joined", me: ME.id, call: told(claude, [{}]) });
-      if (claude === "joining" && room.others.length === 0) say({ type: "call_claude" });
+      if (claude === "joining" && around.others.length === 0) say({ type: "call_claude" });
     },
     /** The daemon says where the call stands. */
     tell: (claude: Call["claude"], me: Partial<Participant> = {}) => say({ type: "call", call: told(claude, [me]) }),
