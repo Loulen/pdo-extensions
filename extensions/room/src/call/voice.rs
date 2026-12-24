@@ -35,7 +35,7 @@ impl Reserve {
     }
 
     /// The next frame; `None` while the reserve fills.
-    pub fn next(&mut self) -> Option<Vec<u8>> {
+    pub fn take(&mut self) -> Option<Vec<u8>> {
         self.flowing = !self.frames.is_empty() && (self.flowing || self.frames.len() >= RESERVE);
         self.flowing.then(|| self.frames.pop_front()).flatten()
     }
@@ -109,14 +109,14 @@ mod tests {
         let mut reserve = Reserve::default();
         reserve.push(frame(1));
         reserve.push(frame(2));
-        assert_eq!(reserve.next(), None);
+        assert_eq!(reserve.take(), None);
         reserve.push(frame(3));
         for value in [1, 2, 3] {
-            assert_eq!(reserve.next(), Some(frame(value)));
+            assert_eq!(reserve.take(), Some(frame(value)));
         }
-        assert_eq!(reserve.next(), None);
+        assert_eq!(reserve.take(), None);
         reserve.push(frame(4));
-        assert_eq!(reserve.next(), None, "it fills again");
+        assert_eq!(reserve.take(), None, "it fills again");
     }
 
     #[test]
@@ -125,7 +125,7 @@ mod tests {
         for value in 0..=LATE as i16 {
             reserve.push(frame(value));
         }
-        assert_eq!(reserve.next(), Some(frame((LATE + 1 - RESERVE) as i16)));
+        assert_eq!(reserve.take(), Some(frame((LATE + 1 - RESERVE) as i16)));
     }
 
     #[test]

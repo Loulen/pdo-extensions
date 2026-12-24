@@ -200,7 +200,7 @@ describe("a live room", () => {
 
   it("says why it cannot be terminated", async () => {
     const api = new FakeApi();
-    const refusals = { terminate: "Ask its owner.", relaunch: null, delete: null };
+    const refusals = { call: null, terminate: "Ask its owner.", relaunch: null, delete: null };
     await open(api, api.add("Release planning", { refusals }));
     const terminate = within(header()).getByRole("button", { name: "Terminate" });
     expect(terminate).toHaveAttribute("aria-disabled", "true");

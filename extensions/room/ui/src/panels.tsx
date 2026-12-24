@@ -78,12 +78,15 @@ export function PanelRail({
   expandLabel,
   onExpand,
   children,
+  foot,
 }: {
   side: Side;
   label: string;
   expandLabel: string;
   onExpand: () => void;
   children?: ReactNode;
+  /** Its commands, at the bottom. */
+  foot?: ReactNode;
 }) {
   return (
     <div
@@ -101,6 +104,7 @@ export function PanelRail({
         {label}
       </button>
       {children && <div className="mt-2 flex flex-col items-center gap-1.5">{children}</div>}
+      {foot && <div className="mt-auto flex flex-col items-center gap-1 pb-2">{foot}</div>}
     </div>
   );
 }

@@ -1,12 +1,21 @@
-import type { Project, Room, Sound } from "./api";
+import type { Call, Project, Room, Sound } from "./api";
 
 export const isLive = (room: Room) => room.state !== "ended";
 
 /** What Claude does, as its title line and the strip of its pane say it. */
 export function claudeState(room: Room): { tone: "running" | "awaiting"; label: string } {
-  if (room.first_question || room.state === "awaiting_user") return { tone: "awaiting", label: "Waiting for you" };
+  if (room.first_question || room.waiting || room.state === "awaiting_user") return { tone: "awaiting", label: "Waiting for you" };
   return { tone: "running", label: room.state === "starting" ? "Starting" : "Running" };
 }
+
+/** What Claude does in a call, as its line in the list says it. */
+export const CLAUDE_IN_CALL: Record<Call["claude"], string> = {
+  joining: "Joining…",
+  listening: "Listening",
+  speaking: "Speaking",
+  waiting: "Waiting for you",
+  ended: "Call ended",
+};
 
 export interface Group extends Project {
   rooms: Room[];
@@ -61,8 +70,12 @@ export function soundProblem(sound: Sound): SoundProblem | null {
   }
 }
 
-/** Why I may not call in a live Room. */
-export function callRefusal(room: Room): string {
+/** Why a live Room takes no call from me now; `null` when it does. */
+export function callRefusal(room: Room): string | null {
   const problem = room.sound && soundProblem(room.sound);
-  return problem ? `${problem.title}.` : "Calls from the browser are not available yet.";
+  if (problem) return `${problem.title}.`;
+  if (room.first_question) return "Claude asks a question first. Answer it in its terminal, then call.";
+  if (room.sound?.state !== "ready" || room.state === "starting") return "The room is starting.";
+  const there = room.call?.participants[0];
+  return there ? `${there.name} is in the call. For now, one person at a time.` : null;
 }

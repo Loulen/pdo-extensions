@@ -4,8 +4,12 @@ import type { ProbedSocket, ProbedSocketState } from "@pdo/extension-ui";
 
 export class FakeSocket implements ProbedSocket {
   state: ProbedSocketState = "connexion";
-  /** What the page sent, parsed. */
+  /** The messages the page sent, parsed. */
   sent: Record<string, unknown>[] = [];
+  /** The binary ones. */
+  bytes: Uint8Array[] = [];
+  /** Told each binary message, as a terminal is. */
+  onBytes: (bytes: Uint8Array) => void = () => {};
   closed = false;
   private messages = new Set<(data: string | ArrayBuffer) => void>();
   private states = new Set<(state: ProbedSocketState) => void>();
@@ -18,7 +22,13 @@ export class FakeSocket implements ProbedSocket {
 
   send(data: string | ArrayBuffer | ArrayBufferView<ArrayBuffer> | Blob): boolean {
     if (this.state !== "ouvert") return false;
-    this.sent.push(JSON.parse(String(data)));
+    if (typeof data === "string") {
+      this.sent.push(JSON.parse(data));
+    } else {
+      const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data as ArrayBuffer);
+      this.bytes.push(bytes);
+      this.onBytes(bytes);
+    }
     return true;
   }
   onMessage(listener: (data: string | ArrayBuffer) => void) {
@@ -38,8 +48,8 @@ export class FakeSocket implements ProbedSocket {
     this.state = state;
     for (const listener of this.states) listener(state);
   }
-  /** The daemon sends `message`. */
+  /** The daemon sends `message`: bytes as they are. */
   deliver(message: unknown) {
-    for (const listener of this.messages) listener(JSON.stringify(message));
+    for (const listener of this.messages) listener(message instanceof ArrayBuffer ? message : JSON.stringify(message));
   }
 }

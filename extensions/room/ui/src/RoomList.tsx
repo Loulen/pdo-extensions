@@ -7,6 +7,7 @@ import type { Room } from "./api";
 import { cn } from "./cn";
 import { isLive, type Group } from "./model";
 import { CollapseButton } from "./panels";
+import Participants from "./call/Participants";
 
 export interface RoomGestures {
   copyLink: (room: Room) => void;
@@ -18,10 +19,14 @@ export interface RoomGestures {
 interface RoomListProps {
   groups: Group[];
   selected: string | null;
+  /** The call I am in: its Room, and my id among its Participants. */
+  mine: { room: string; me: string | null } | null;
   /** Why I may open no Room at all, or none in a Project. */
   newRefusal: (projectId?: string) => string | undefined;
   gestures: RoomGestures;
   onSelect: (id: string) => void;
+  /** Shows the terminal of a Room. */
+  onClaude: (id: string) => void;
   onNew: (projectId: string | null) => void;
   onCollapse: () => void;
   /** What stays at the foot of the list. */
@@ -45,7 +50,7 @@ export default function RoomList(props: RoomListProps) {
   );
 }
 
-function ProjectSection({ group, selected, newRefusal, gestures, onSelect, onNew }: RoomListProps & { group: Group }) {
+function ProjectSection({ group, selected, mine, newRefusal, gestures, onSelect, onClaude, onNew }: RoomListProps & { group: Group }) {
   const [open, setOpen] = useState(true);
   const Chevron = open ? ChevronDown : ChevronRight;
   return (
@@ -74,7 +79,17 @@ function ProjectSection({ group, selected, newRefusal, gestures, onSelect, onNew
       {open && group.rooms.length > 0 && (
         <ul>
           {group.rooms.map((room) => (
-            <RoomRow key={room.id} room={room} selected={room.id === selected} gestures={gestures} onSelect={onSelect} />
+            <li key={room.id}>
+              <RoomRow room={room} selected={room.id === selected} inCall={room.id === mine?.room} gestures={gestures} onSelect={onSelect} />
+              {room.call && (
+                <Participants
+                  room={room.name}
+                  call={room.call}
+                  me={room.id === mine?.room ? mine.me : null}
+                  onClaude={() => onClaude(room.id)}
+                />
+              )}
+            </li>
           ))}
         </ul>
       )}
@@ -82,7 +97,16 @@ function ProjectSection({ group, selected, newRefusal, gestures, onSelect, onNew
   );
 }
 
-function RoomRow({ room, selected, gestures, onSelect }: { room: Room; selected: boolean; gestures: RoomGestures; onSelect: (id: string) => void }) {
+interface RoomRowProps {
+  room: Room;
+  selected: boolean;
+  /** I am in its call. */
+  inCall: boolean;
+  gestures: RoomGestures;
+  onSelect: (id: string) => void;
+}
+
+function RoomRow({ room, selected, inCall, gestures, onSelect }: RoomRowProps) {
   const live = isLive(room);
   const entries: MenuEntry[] = [
     { label: "Copy link", icon: Copy, onSelect: () => gestures.copyLink(room) },
@@ -95,14 +119,14 @@ function RoomRow({ room, selected, gestures, onSelect }: { room: Room; selected:
         ]),
   ];
   return (
-    <li className={cn("group/room relative flex h-7 items-center rounded", selected ? "bg-active" : "hover:bg-hover")}>
+    <div className={cn("group/room relative flex h-7 items-center rounded", selected ? "bg-active" : "hover:bg-hover")}>
       <button
         type="button"
         aria-current={selected ? "page" : undefined}
         onClick={() => onSelect(room.id)}
-        className={cn("flex h-full min-w-0 flex-1 items-center gap-1.5 rounded px-2 text-left", !live ? "text-text-3" : selected ? "text-text" : "text-text-2")}
+        className={cn("flex h-full min-w-0 flex-1 items-center gap-1.5 rounded px-2 text-left", !live ? "text-text-3" : inCall ? "text-st-done" : selected ? "text-text" : "text-text-2")}
       >
-        <AudioLines size={13} className="shrink-0 text-text-3" aria-hidden />
+        <AudioLines size={13} className={cn("shrink-0", room.call ? "text-st-done" : "text-text-3")} aria-hidden />
         <span className="flex-1 truncate">{room.name}</span>
         {!live && <span className="shrink-0 text-xs group-focus-within/room:opacity-0 group-hover/room:opacity-0">Terminated</span>}
       </button>
@@ -128,6 +152,6 @@ function RoomRow({ room, selected, gestures, onSelect }: { room: Room; selected:
           )}
         />
       </div>
-    </li>
+    </div>
   );
 }

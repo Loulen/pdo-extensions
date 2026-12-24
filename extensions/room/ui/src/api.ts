@@ -1,6 +1,6 @@
 // The client of Room's API (`/ext/room/v1`, src/http.rs), and what the page
 // reads of the core's (`/projects`).
-import { openProbedSocket, type ProbedSocket } from "@pdo/extension-ui";
+import { openProbedSocket, type Actor, type ProbedSocket } from "@pdo/extension-ui";
 
 /** What a refusal says when the extension of rights gave no sentence: the core's. */
 const GENERIC_REFUSAL = "You don't have the rights to do this.";
@@ -29,6 +29,23 @@ export interface Screen {
   href: string;
 }
 
+/** Somebody in a call. */
+export interface Participant {
+  id: string;
+  actor: Actor;
+  name: string;
+  avatar_url: string | null;
+  muted: boolean;
+  talking: boolean;
+}
+
+/** The call of a Room. */
+export interface Call {
+  /** `waiting`: for an answer in its terminal. `ended`: its call is over, or did not start. */
+  claude: "joining" | "listening" | "speaking" | "waiting" | "ended";
+  participants: Participant[];
+}
+
 export interface Room {
   /** Its session's: what its terminal is opened by. */
   id: string;
@@ -38,14 +55,20 @@ export interface Room {
   state: "starting" | "running" | "awaiting_user" | "ended";
   /** Claude Code asks if its folder is trusted, before anything else. */
   first_question: boolean;
+  /** Claude waits for an answer in its terminal: an approval. */
+  waiting: boolean;
+  /** Whether « Voice requests while locked » is on in the Claude Code of the Room. */
+  voice_requests: "on" | "off" | "unknown";
   /** I launched it: Claude works with my account and my rights. */
   mine: boolean;
   /** `null` once it is terminated. */
   sound: Sound | null;
   /** `null`: Claude shows nothing. */
   screen: Screen | null;
+  /** `null`: nobody is in a call. */
+  call: Call | null;
   /** Why I may not make each gesture; `null` when I may. */
-  refusals: Record<"terminate" | "relaunch" | "delete", string | null>;
+  refusals: Record<"call" | "terminate" | "relaunch" | "delete", string | null>;
 }
 
 export interface Harness {
@@ -87,7 +110,7 @@ export interface Api {
   addHarness(): Promise<Harness>;
   /** The Projects I may read. */
   projects(): Promise<Project[]>;
-  /** Tells when something is to be read again. */
+  /** Tells when something is to be read again, and how each call changes. */
   events(): ProbedSocket;
 }
 
@@ -111,6 +134,9 @@ async function call<T>(path: string, method = "GET", body?: unknown): Promise<T>
   const shown = response.status === 403 ? (error.sentence ?? GENERIC_REFUSAL) : error.message;
   throw new ApiError(shown || `PDO answered with the error ${response.status}.`, error.error ?? "internal");
 }
+
+/** The socket that takes part in the call of a Room. */
+export const callPath = (id: string) => `${roomPath(id)}/call`;
 
 export const httpApi: Api = {
   rooms: () => call(`${BASE}/rooms`),

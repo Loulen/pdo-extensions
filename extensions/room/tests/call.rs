@@ -229,9 +229,8 @@ async fn a_participant_talks_to_claude_and_hears_it() {
     })
     .await;
     let heard = scene.sound.claude_heard();
-    let said = heard
-        .chunks_exact(2)
-        .filter(|s| **s == 4_000_i16.to_le_bytes());
+    let said = heard.as_chunks().0.iter();
+    let said = said.filter(|sample| **sample == 4_000_i16.to_le_bytes());
     // A machine under load may lose a little; nothing is heard twice.
     let frames = said.count() * 2 / FRAME_BYTES;
     assert!((20..=25).contains(&frames), "{frames}");

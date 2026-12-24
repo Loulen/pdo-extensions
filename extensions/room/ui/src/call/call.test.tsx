@@ -1,0 +1,264 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useState } from "react";
+import { describe, expect, it } from "vitest";
+import type { Room } from "../api";
+import RoomPage from "../RoomPage";
+import { FakeApi } from "../test/fakeApi";
+import { ME, fakeCall } from "../test/fakeCall";
+
+const user = userEvent.setup();
+
+async function open(api: FakeApi, room: Room, fake = fakeCall()) {
+  function Page() {
+    const [path, setPath] = useState(room.id);
+    return <RoomPage api={api} call={fake.call} context={{ path }} navigate={setPath} />;
+  }
+  const page = render(<Page />);
+  await screen.findByRole("region", { name: "Call" });
+  return { ...fake, page };
+}
+
+const list = () => screen.getByRole("navigation", { name: "Rooms" });
+const button = (name: string) => screen.getByRole("button", { name });
+const card = () => screen.getByRole("region", { name: "In call" });
+const participants = () => screen.getByRole("list", { name: "In the call of Release planning" });
+
+/** In the call of « Release planning », Claude listening. */
+async function inCall() {
+  const api = new FakeApi();
+  const room = api.add("Release planning");
+  const scene = await open(api, room);
+  await user.click(button("Call"));
+  await waitFor(() => expect(scene.sockets).toHaveLength(1));
+  await act(async () => scene.join());
+  act(() => scene.tell("listening"));
+  return { ...scene, api, room };
+}
+
+describe("calling Claude", () => {
+  it("opens my microphone, joins, then calls Claude in its terminal", async () => {
+    const { media, terminal, sockets, room, tell } = await inCall();
+    expect(sockets[0].path).toBe(`/ext/room/v1/rooms/${room.id}/call`);
+    expect(sockets[0].sent).toEqual([{ type: "calling" }]);
+    expect(terminal.done).toEqual([`call ${room.id}`]);
+    expect(within(participants()).getByRole("button")).toHaveTextContent("ClaudeListening");
+    expect(participants()).toHaveTextContent("Alice MartinYou");
+    expect(card()).toHaveTextContent("pdo-extensions / Release planning");
+    expect(card()).toHaveTextContent("Microphone on");
+    expect(screen.queryByRole("button", { name: "Call" })).not.toBeInTheDocument();
+
+    // Both ways.
+    media.live!.said(new Uint8Array([1, 2]).buffer);
+    expect(sockets[0].bytes).toEqual([new Uint8Array([1, 2])]);
+    act(() => sockets[0].deliver(new Uint8Array([3, 4]).buffer));
+    expect(media.played).toEqual([new Uint8Array([3, 4]).buffer]);
+    act(() => tell("speaking", { talking: true }));
+    expect(participants()).toHaveTextContent("ClaudeSpeaking");
+    expect(card()).toHaveTextContent("Talking");
+  });
+
+  it("does not call a Claude that is in the call already", async () => {
+    const api = new FakeApi();
+    const { join, sockets, terminal } = await open(api, api.add("Release planning"));
+    await user.click(button("Call"));
+    await waitFor(() => expect(sockets).toHaveLength(1));
+    await act(async () => join("listening"));
+    expect(terminal.done).toEqual([]);
+  });
+
+  it("says why Claude was not called, and calls it again", async () => {
+    const api = new FakeApi();
+    const { join, tell, sockets, terminal } = await open(api, api.add("Release planning"));
+    terminal.failure = "Ask a Maintainer.";
+    await user.click(button("Call"));
+    await waitFor(() => expect(sockets).toHaveLength(1));
+    await act(async () => join());
+    expect(await screen.findByText("Claude is not in the call")).toBeInTheDocument();
+    expect(screen.getByText("Ask a Maintainer.")).toBeInTheDocument();
+    expect(sockets[0].sent.at(-1)).toEqual({ type: "not_called" });
+    act(() => tell("ended"));
+    expect(participants()).toHaveTextContent("ClaudeCall ended");
+    terminal.failure = null;
+    await user.click(button("Call Claude again"));
+    expect(terminal.done).toHaveLength(2);
+    expect(screen.queryByText("Claude is not in the call")).not.toBeInTheDocument();
+    act(() => tell("listening"));
+    expect(screen.queryByRole("button", { name: "Call Claude again" })).not.toBeInTheDocument();
+  });
+
+  it("offers to call Claude again when its call ends by itself", async () => {
+    const { tell, terminal, room } = await inCall();
+    act(() => tell("ended"));
+    expect(participants()).toHaveTextContent("ClaudeCall ended");
+    await user.click(button("Call Claude again"));
+    expect(terminal.done).toEqual([`call ${room.id}`, `call ${room.id}`]);
+  });
+
+  it("shows that Claude waits for an approval, and leads to its terminal", async () => {
+    const { tell } = await inCall();
+    act(() => tell("waiting"));
+    expect(participants()).toHaveTextContent("ClaudeWaiting for you");
+    await user.click(button("Hide Claude"));
+    expect(screen.queryByRole("textbox", { name: "Terminal" })).not.toBeInTheDocument();
+    await user.click(within(participants()).getByRole("button"));
+    expect(screen.getByRole("textbox", { name: "Terminal" })).toBeInTheDocument();
+  });
+
+  it("mutes my microphone, on my card and in the list", async () => {
+    const { media, sockets, tell } = await inCall();
+    await user.click(button("Mute"));
+    expect(media.live!.muted).toBe(true);
+    expect(sockets[0].sent.at(-1)).toEqual({ type: "mute", muted: true });
+    act(() => tell("listening", { muted: true }));
+    expect(card()).toHaveTextContent("Muted");
+    expect(within(participants()).getByRole("img", { name: "Muted" })).toBeInTheDocument();
+    await user.click(button("Unmute"));
+    expect(media.live!.muted).toBe(false);
+    expect(sockets[0].sent.at(-1)).toEqual({ type: "mute", muted: false });
+  });
+
+  it("keeps my call in sight when the list is folded", async () => {
+    const { terminal, room } = await inCall();
+    await user.click(button("Hide the rooms"));
+    const rail = within(screen.getByTestId("room-rail-left"));
+    expect(rail.getByRole("img", { name: "Alice Martin" })).toBeInTheDocument();
+    expect(rail.getByRole("button", { name: "Mute" })).toBeInTheDocument();
+    await user.click(rail.getByRole("button", { name: "Hang up" }));
+    await waitFor(() => expect(terminal.done.at(-1)).toBe(`hang up ${room.id}, microphone off`));
+  });
+});
+
+describe("hanging up", () => {
+  it("gives the microphone back first, then has Claude leave", async () => {
+    const { media, terminal, sockets, tell, room } = await inCall();
+    await user.click(button("Hang up"));
+    expect(media.live).toBeNull();
+    expect(terminal.done.at(-1)).toBe(`hang up ${room.id}, microphone off`);
+    expect(card()).toHaveTextContent("Hanging up…");
+    expect(sockets[0].closed).toBe(false);
+    act(() => tell("ended"));
+    await waitFor(() => expect(button("Call")).toBeInTheDocument());
+    expect(sockets[0].closed).toBe(true);
+    expect(screen.queryByRole("region", { name: "In call" })).not.toBeInTheDocument();
+  });
+
+  it("gives it back even when the keys do not go, and says how to end Claude's call", async () => {
+    const { media, terminal, sockets } = await inCall();
+    terminal.failure = "Claude's terminal does not answer.";
+    await user.click(button("Hang up"));
+    expect(media.live).toBeNull();
+    expect(await screen.findByText("You left the call, Claude did not")).toBeInTheDocument();
+    expect(screen.getByText(/press Ctrl\+X then H/)).toBeInTheDocument();
+    expect(sockets[0].closed).toBe(true);
+  });
+
+  it("happens when I leave the page", async () => {
+    const { page, media, terminal, tell, sockets, room } = await inCall();
+    page.unmount();
+    expect(media.live).toBeNull();
+    await waitFor(() => expect(terminal.done.at(-1)).toBe(`hang up ${room.id}, microphone off`));
+    tell("ended");
+    await waitFor(() => expect(sockets[0].closed).toBe(true));
+  });
+
+  it("stops everything when the call is cut, or over", async () => {
+    const cut = await inCall();
+    act(() => cut.sockets[0].to("hors_ligne"));
+    expect(screen.getByText("The call was cut")).toBeInTheDocument();
+    expect(cut.media.live).toBeNull();
+    cut.page.unmount();
+
+    const over = await inCall();
+    act(() => over.over("This room was terminated."));
+    expect(screen.getByText("This room was terminated.")).toBeInTheDocument();
+    expect(over.media.live).toBeNull();
+    expect(over.terminal.done).toHaveLength(1);
+  });
+});
+
+describe("what stands in the way", () => {
+  it("explains that the microphone takes HTTPS or localhost", async () => {
+    const api = new FakeApi();
+    const fake = fakeCall();
+    fake.media.allowed = false;
+    await open(api, api.add("Release planning"), fake);
+    expect(screen.getByText("The microphone needs HTTPS or localhost")).toBeInTheDocument();
+    expect(screen.getByText(/^This page is open at http:\/\/localhost/)).toBeInTheDocument();
+    expect(button("Call")).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it.each([
+    ["refused", "Your browser refuses the microphone to this page"],
+    ["missing", "No microphone on this machine"],
+    ["busy", "The microphone did not start"],
+  ] as const)("explains a microphone that is %s", async (problem, title) => {
+    const api = new FakeApi();
+    const fake = fakeCall();
+    fake.media.problem = problem;
+    await open(api, api.add("Release planning"), fake);
+    await user.click(button("Call"));
+    expect(await screen.findByText(title)).toBeInTheDocument();
+    expect(fake.sockets).toEqual([]);
+    expect(button("Call")).toBeEnabled();
+    await user.click(button("Dismiss"));
+    expect(screen.queryByText(title)).not.toBeInTheDocument();
+  });
+
+  it("says that the setting for spoken requests is off, or reminds of it", async () => {
+    const api = new FakeApi();
+    const room = api.add("Release planning", { voice_requests: "off" });
+    await open(api, room);
+    expect(screen.getByText("Claude refuses spoken requests: “Voice requests while locked” is off")).toBeInTheDocument();
+    expect(screen.getByText(/^Type \/config in the terminal and turn on/)).toBeInTheDocument();
+    for (const [voice_requests, shown] of [
+      ["on", false],
+      ["unknown", true],
+    ] as const) {
+      api.change(room.id, { voice_requests });
+      act(() => api.socket.deliver({ type: "rooms" }));
+      await waitFor(() => expect(screen.queryByText(/“Voice requests while locked” is off/)).not.toBeInTheDocument());
+      await waitFor(() => expect(!!screen.queryByText("If Claude refuses spoken requests")).toBe(shown));
+    }
+    await user.click(button("Dismiss"));
+    expect(screen.queryByText("If Claude refuses spoken requests")).not.toBeInTheDocument();
+  });
+
+  it("tells a Reader why they can neither talk nor listen", async () => {
+    const api = new FakeApi();
+    const refusals = { call: "Your role in this project (Reader) does not allow taking control of a session.", terminate: null, relaunch: null, delete: null };
+    const call = { claude: "listening", participants: [{ ...ME, id: "1", name: "Bob Leroy" }] } as const;
+    await open(api, api.add("Release planning", { refusals, call: { ...call, participants: [...call.participants] } }));
+    const panel = within(list()).getByRole("region", { name: "Call" });
+    expect(panel).toHaveTextContent("does not allow taking control of a session. You can neither talk nor listen.");
+    expect(button("Join call")).toHaveAttribute("aria-disabled", "true");
+    expect(participants()).toHaveTextContent("Bob Leroy");
+    expect(participants()).not.toHaveTextContent("You");
+  });
+
+  it("names who is in the call: one person at a time", async () => {
+    const api = new FakeApi();
+    const room = api.add("Release planning");
+    const { sockets, over } = await open(api, room);
+    act(() => api.socket.deliver({ type: "call", room: room.id, call: { claude: "listening", participants: [{ ...ME, name: "Bob Leroy" }] } }));
+    await user.hover(button("Join call"));
+    expect(screen.getByRole("tooltip")).toHaveTextContent("Bob Leroy is in the call. For now, one person at a time.");
+    // He left, somebody else was faster.
+    act(() => api.socket.deliver({ type: "call", room: room.id, call: null }));
+    await user.click(button("Call"));
+    await waitFor(() => expect(sockets).toHaveLength(1));
+    act(() => sockets[0].to("ouvert"));
+    act(() => over("Chloé Petit is in the call. For now, one person at a time."));
+    expect(screen.getByText(/^Chloé Petit is in the call/)).toBeInTheDocument();
+  });
+
+  it("holds one call at a time", async () => {
+    const { api } = await inCall();
+    api.add("Canvas bugs");
+    act(() => api.socket.deliver({ type: "rooms" }));
+    await user.click(await within(list()).findByRole("button", { name: "Canvas bugs" }));
+    await user.hover(button("Call"));
+    expect(screen.getByRole("tooltip")).toHaveTextContent("You are in a call in “Release planning”. Hang up first.");
+    expect(card()).toHaveTextContent("Release planning");
+  });
+});

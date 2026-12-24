@@ -3,9 +3,14 @@
 // `#/ext/room/topbar/end/<room id>`.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AudioLines, Copy, Plus, RotateCcw, Square, Trash2 } from "lucide-react";
-import { Button, ConfirmDialog, IconButton, copyToClipboard, toast, type PageShell } from "@pdo/extension-ui";
+import { Avatar, Button, ConfirmDialog, IconButton, copyToClipboard, toast, type PageShell } from "@pdo/extension-ui";
 import { httpApi, type Api, type Room } from "./api";
-import CallPanel from "./CallPanel";
+import { roomCall, type RoomCall } from "./call/call";
+import CallBanners from "./call/CallBanners";
+import { CallCommands, HangUp } from "./call/CallCommands";
+import CallPanel from "./call/CallPanel";
+import InCall from "./call/InCall";
+import { useCall } from "./call/useCall";
 import ClaudePane from "./ClaudePane";
 import HarnessSetup from "./HarnessSetup";
 import { deepLink, groupRooms, isLive } from "./model";
@@ -29,6 +34,8 @@ export interface RoomPageProps {
   shell?: PageShell;
   /** For the tests: a fake client of the API. */
   api?: Api;
+  /** For the tests: a call without microphone nor terminal. */
+  call?: RoomCall;
 }
 
 const say = (error: unknown) => toast(error instanceof Error ? error.message : String(error), "error");
@@ -41,8 +48,17 @@ export default function RoomPage(props: RoomPageProps) {
   return <Rooms {...props} />;
 }
 
-function Rooms({ context, navigate, shell, api = httpApi }: RoomPageProps) {
-  const { rooms, projects, harness, openRefusals, failed, reload, addHarness, checkHarness } = useRooms(api);
+function Rooms({ context, navigate, shell, api = httpApi, call = roomCall }: RoomPageProps) {
+  const { current } = useCall(call);
+  // Until a bar shows the call on the other screens: no microphone stays open
+  // without its button in sight.
+  useEffect(() => () => void call.hangUp(), [call]);
+  const { rooms: read, projects, harness, openRefusals, failed, reload, addHarness, checkHarness } = useRooms(api);
+  // Of my own call, what its socket says is the last word.
+  const rooms = useMemo(
+    () => read && read.map((r) => (r.id === current?.room.id && current.call ? { ...r, call: current.call } : r)),
+    [read, current],
+  );
   const path = context?.path ?? "";
   const [selected, setSelected] = useState(path);
   useEffect(() => setSelected(path), [path]);
@@ -225,22 +241,46 @@ function Rooms({ context, navigate, shell, api = httpApi }: RoomPageProps) {
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-1 bg-surface-0 text-text" data-testid="room-page">
       {listFolded ? (
-        <PanelRail side="left" label="Rooms" expandLabel="Show the rooms" onExpand={toggleList} />
+        <PanelRail
+          side="left"
+          label="Rooms"
+          expandLabel="Show the rooms"
+          onExpand={toggleList}
+          foot={
+            current && (
+              <>
+                <CallCommands call={call} />
+                <HangUp call={call} />
+              </>
+            )
+          }
+        >
+          {current?.call?.participants.map((p) => (
+            <Avatar key={p.id} name={p.name} actor={p.actor} src={p.avatar_url} size={24} present={p.talking} />
+          ))}
+        </PanelRail>
       ) : (
         <RoomList
           groups={groupRooms(rooms ?? [], projects)}
           selected={selected || null}
+          mine={current && { room: current.room.id, me: current.me }}
           newRefusal={newRefusal}
           gestures={gestures}
           onSelect={show}
+          onClaude={(id) => {
+            setClaudeFolded("");
+            show(id);
+          }}
           onNew={(projectId) => setCreating({ project: projectId ?? room?.project_id ?? null })}
           onCollapse={toggleList}
         >
-          {room && live && <CallPanel room={room} />}
+          {room && live && room.id !== current?.room.id && <CallPanel room={room} call={call} />}
+          <InCall call={call} />
         </RoomList>
       )}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {room?.sound && <SoundBanner key={room.id} sound={room.sound} onCheck={() => checkSound(room.id)} />}
+        {room && live && <CallBanners key={`call-${room.id}`} room={room} call={call} />}
         <div className="flex min-h-0 min-w-0 flex-1">
           <main className="flex min-h-0 min-w-0 flex-1 flex-col">{centre()}</main>
           {room && live && <ClaudePane room={room} collapsed={!!claudeFolded} onToggle={toggleClaude} />}

@@ -2,10 +2,13 @@
 // socket, and when the person comes back to the page.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "@pdo/extension-ui";
-import type { Api, Harness, Project, Room } from "./api";
+import type { Api, Call, Harness, Project, Room } from "./api";
 
 /** How long a reload waits for other events, in ms. */
 const RELOAD_DELAY = 150;
+
+const withCalls = (rooms: Room[], calls: ReadonlyMap<string, Call | null>) =>
+  rooms.map((room) => (calls.has(room.id) ? { ...room, call: calls.get(room.id) ?? null } : room));
 
 export function useRooms(api: Api) {
   const [rooms, setRooms] = useState<Room[] | null>(null);
@@ -17,8 +20,11 @@ export function useRooms(api: Api) {
 
   // Only the last read counts: an earlier one may answer after it.
   const turn = useRef(0);
+  /** What the socket said of the calls since the last read began: it wins over the answer. */
+  const calls = useRef(new Map<string, Call | null>());
   const reload = useCallback(async () => {
     const mine = ++turn.current;
+    calls.current.clear();
     try {
       const [nextRooms, nextProjects, nextHarness] = await Promise.all([
         api.rooms(),
@@ -27,7 +33,7 @@ export function useRooms(api: Api) {
         api.harness(),
       ]);
       if (mine !== turn.current) return nextHarness;
-      setRooms(nextRooms);
+      setRooms(withCalls(nextRooms, calls.current));
       setProjects(nextProjects);
       // « By hand » is what « Add it » answered: it stays until the block is there.
       setHarness((now) => (now?.state === "by_hand" && nextHarness.state === "missing" ? now : nextHarness));
@@ -49,7 +55,12 @@ export function useRooms(api: Api) {
       timer = setTimeout(refresh, RELOAD_DELAY);
     };
     const socket = api.events();
-    const offMessage = socket.onMessage(soon);
+    const offMessage = socket.onMessage((data) => {
+      const message = JSON.parse(String(data)) as { type: string; room: string; call: Call | null };
+      if (message.type !== "call") return soon();
+      calls.current.set(message.room, message.call);
+      setRooms((now) => now && withCalls(now, calls.current));
+    });
     // Open, for the first time or again: what changed before is unknown.
     const offState = socket.onState((state) => state === "ouvert" && soon());
     const onBack = () => document.visibilityState !== "hidden" && soon();

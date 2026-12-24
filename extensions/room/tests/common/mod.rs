@@ -83,11 +83,6 @@ impl FakeHost {
         });
     }
 
-    /// Lifts everything that was forbidden.
-    pub fn allow_all(&self) {
-        self.forbidden.lock().unwrap().clear();
-    }
-
     pub fn name(&self, actor: &Actor, name: &str) {
         let mut names = self.names.lock().unwrap();
         names.insert(actor.clone(), name.into());

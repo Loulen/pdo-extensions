@@ -372,12 +372,12 @@ impl Call {
     fn for_claude(&self) -> Vec<u8> {
         let mut state = lock(&self.state);
         let people = &mut state.participants;
-        let voices: Vec<_> = people.iter_mut().filter_map(|p| p.reserve.next()).collect();
+        let voices: Vec<_> = people.iter_mut().filter_map(|p| p.reserve.take()).collect();
         voice::mix(voices)
     }
 
     /// Claude says `frame`, to everyone.
-    fn from_claude(&self, frame: &[u8]) {
+    fn claude_says(&self, frame: &[u8]) {
         let mut state = lock(&self.state);
         state.claude_speech.hear(frame);
         for participant in &state.participants {
@@ -462,7 +462,7 @@ async fn carry_from_claude(call: Arc<Call>, sounds: Arc<Sounds>) {
             if let Some(mut output) = recorder.stdout.take() {
                 let mut frame = [0; FRAME_BYTES];
                 while output.read_exact(&mut frame).await.is_ok() {
-                    call.from_claude(&frame);
+                    call.claude_says(&frame);
                 }
             }
         }

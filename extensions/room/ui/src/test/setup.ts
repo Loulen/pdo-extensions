@@ -1,7 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach } from "vitest";
 import { cleanup, configure } from "@testing-library/react";
-import { copied, toasts } from "./extensionUi";
+import { copied, sockets, toasts } from "./extensionUi";
 
 // One second is too short on a loaded machine.
 configure({ asyncUtilTimeout: 5000 });
@@ -16,5 +16,6 @@ afterEach(() => {
   cleanup();
   copied.length = 0;
   toasts.length = 0;
+  sockets.length = 0;
   localStorage.clear();
 });

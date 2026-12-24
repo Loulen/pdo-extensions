@@ -32,10 +32,13 @@ export class FakeApi implements Api {
       project_name: project?.name ?? null,
       state: "running",
       first_question: false,
+      waiting: false,
+      voice_requests: "on",
       mine: true,
       sound: extra.state === "ended" ? null : { state: "ready" },
       screen: null,
-      refusals: { terminate: null, relaunch: null, delete: null },
+      call: null,
+      refusals: { call: null, terminate: null, relaunch: null, delete: null },
       ...extra,
     };
     this.store = [room, ...this.store];

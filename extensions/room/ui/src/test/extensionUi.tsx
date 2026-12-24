@@ -13,7 +13,14 @@ export function copyToClipboard(text: string): Promise<boolean> {
   return Promise.resolve(true);
 }
 
-export const openProbedSocket = (path: string) => new FakeSocket(path);
+/** Every socket opened, in order. */
+export const sockets: FakeSocket[] = [];
+
+export function openProbedSocket(path: string) {
+  const socket = new FakeSocket(path);
+  sockets.push(socket);
+  return socket;
+}
 
 export function SessionTerminal({ session }: { session: string }) {
   return <textarea aria-label="Terminal" data-session={session} />;
