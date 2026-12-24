@@ -39,6 +39,11 @@ Le harnais `claude-voice`, déclaré sur l'instance pour les seules Rooms : Clau
 vocal disponible et les approbations demandées à l'écran.
 _Éviter_ : harnais claude (celui des Nodes, sans appel vocal)
 
+**Écran partagé** :
+Le contenu unique que Claude montre au centre d'une Room, le même pour tous ceux qui l'ont ouverte :
+une page qu'il écrit, un écran de PDO ou un site distant. Montrer autre chose remplace le précédent.
+_Éviter_ : canvas (l'extension Canvas), board, tableau, partage d'écran (personne ne diffuse le sien)
+
 ### Intention
 
 - Une approbation se donne à l'écran, jamais à la voix.
