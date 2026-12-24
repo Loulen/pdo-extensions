@@ -1,0 +1,360 @@
+//! The Rooms: Sessions hébergées of the core, on the Harnais vocal, in the
+//! primary repository of their Projet. The core is their only record: a Room's
+//! name is the key of its session, unique in the instance; its id is the
+//! session's, which its terminal is opened by.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use pdo_extension_kit::{
+    Actor, Denied, Host, HostedConfig, HostedFolder, HostedRefusal, HostedSession, HostedState,
+    OpenSession, Operation, OperationApplied, ResourceKind, Verb,
+};
+use serde::Serialize;
+use tokio::sync::broadcast;
+
+use crate::claude_config::ClaudeConfig;
+use crate::error::RoomError;
+use crate::harness::{self, Added, HarnessFile};
+use crate::prompt;
+
+/// The longest name of a Room, in characters.
+pub const NAME_MAX: usize = 80;
+
+/// How many changes a slow socket may miss before it reads the list again.
+const CHANGES_KEPT: usize = 64;
+
+/// A Room, as the page reads it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Room {
+    pub id: String,
+    pub name: String,
+    pub project_id: Option<String>,
+    pub project_name: Option<String>,
+    pub state: HostedState,
+    /// Claude Code asks if its folder is trusted, before anything else.
+    pub first_question: bool,
+    pub refusals: Refusals,
+}
+
+/// Why the caller may not make each gesture, as a person reads it; `None` when
+/// it may.
+#[derive(Debug, Clone, Serialize)]
+pub struct Refusals {
+    pub terminate: Option<String>,
+    pub relaunch: Option<String>,
+    pub delete: Option<String>,
+}
+
+/// Where the Harnais vocal stands, as the page reads it.
+#[derive(Debug, Clone, Serialize)]
+pub struct HarnessView {
+    pub state: HarnessState,
+    /// The instance's harness file, `~` standing for the home folder.
+    pub path: String,
+    /// What to copy into it by hand.
+    pub block: String,
+    /// Why the caller may not add it.
+    pub refusal: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HarnessState {
+    Declared,
+    Missing,
+    /// « Add it » changed nothing: the block is to be copied by hand.
+    ByHand,
+}
+
+/// What a page is told of.
+#[derive(Debug, Clone)]
+pub enum Change {
+    /// A Room was opened, changed its state or was deleted.
+    Room(Box<HostedSession>),
+    /// The Harnais vocal was added.
+    Harness,
+}
+
+pub struct Rooms {
+    host: Arc<dyn Host>,
+    harness: HarnessFile,
+    claude: ClaudeConfig,
+    changes: broadcast::Sender<Change>,
+}
+
+impl Rooms {
+    /// The Rooms of the PDO whose home folder is `home`.
+    pub fn new(host: Arc<dyn Host>, home: &Path) -> Self {
+        Self {
+            host,
+            harness: HarnessFile::under(home),
+            claude: ClaudeConfig::under(home),
+            changes: broadcast::channel(CHANGES_KEPT).0,
+        }
+    }
+
+    /// The Rooms `actor` may read, the newest first.
+    pub fn list(&self, actor: &Actor) -> Vec<Room> {
+        let mut sessions = self.host.hosted_sessions();
+        sessions.reverse();
+        sessions
+            .into_iter()
+            .filter(|session| self.may_read(actor, session))
+            .map(|session| self.view(actor, session))
+            .collect()
+    }
+
+    /// Opens the Room `name` in the Projet `project`.
+    pub async fn open(&self, actor: &Actor, name: &str, project: &str) -> Result<Room, RoomError> {
+        self.check(actor, open_in(project))?;
+        let name = valid_name(name)?;
+        self.needs_harness()?;
+        let taken = |key: &str| key.to_lowercase() == name.to_lowercase();
+        if self.host.hosted_sessions().iter().any(|s| taken(&s.key)) {
+            return Err(RoomError::NameTaken);
+        }
+        let project_name = self.host.project_name(project);
+        let config = HostedConfig::default()
+            .on_harness(harness::NAME)
+            .with_prompt(prompt::first(
+                &name,
+                project_name.as_deref().unwrap_or(project),
+            ));
+        let open = OpenSession::agent(&name)
+            .with_config(config)
+            .in_folder(HostedFolder::ProjectRepo)
+            .in_project(project);
+        match self.host.open_session(actor, open).await {
+            Ok(session) => Ok(self.view(actor, session)),
+            // Another one took the name in the meantime.
+            Err(refusal) if refusal.status == 409 && self.host.hosted_session(&name).is_some() => {
+                Err(RoomError::NameTaken)
+            }
+            Err(refusal) => Err(refusal.into()),
+        }
+    }
+
+    /// Ends the session of a Room; its conversation stays.
+    pub async fn terminate(&self, actor: &Actor, id: &str) -> Result<Room, RoomError> {
+        let key = self.readable(actor, id)?.key;
+        let session = self.host.terminate_session(actor, &key).await?;
+        Ok(self.view(actor, session))
+    }
+
+    /// Goes on with the conversation of a terminated Room.
+    pub async fn relaunch(&self, actor: &Actor, id: &str) -> Result<Room, RoomError> {
+        let key = self.readable(actor, id)?.key;
+        self.needs_harness()?;
+        let session = self.host.relaunch_session(actor, &key).await?;
+        Ok(self.view(actor, session))
+    }
+
+    /// Deletes a terminated Room.
+    pub async fn delete(&self, actor: &Actor, id: &str) -> Result<(), RoomError> {
+        let key = self.readable(actor, id)?.key;
+        self.host.forget_session(actor, &key).await?;
+        Ok(())
+    }
+
+    /// Why `actor` may not open a Room in `project`; `None` when it may.
+    pub fn open_refusal(&self, actor: &Actor, project: &str) -> Option<String> {
+        self.refusal(actor, open_in(project))
+    }
+
+    pub fn harness(&self, actor: &Actor) -> HarnessView {
+        let state = if self.harness.is_declared() {
+            HarnessState::Declared
+        } else {
+            HarnessState::Missing
+        };
+        self.harness_view(actor, state)
+    }
+
+    /// « Add it »: declares the Harnais vocal in the instance's harness file.
+    pub fn add_harness(&self, actor: &Actor) -> Result<HarnessView, RoomError> {
+        self.check(actor, change_harnesses())?;
+        let state = match self.harness.add() {
+            Added::Yes => {
+                self.host.applied(OperationApplied::new(
+                    actor.clone(),
+                    change_harnesses(),
+                    None,
+                ));
+                self.announce(Change::Harness);
+                HarnessState::Declared
+            }
+            Added::Already => HarnessState::Declared,
+            Added::ByHand => HarnessState::ByHand,
+        };
+        Ok(self.harness_view(actor, state))
+    }
+
+    /// What changes from now on.
+    pub fn changes(&self) -> broadcast::Receiver<Change> {
+        self.changes.subscribe()
+    }
+
+    pub fn announce(&self, change: Change) {
+        // Nobody listening is no failure.
+        let _ = self.changes.send(change);
+    }
+
+    /// Whether `actor` may hear of `change`.
+    pub fn may_hear(&self, actor: &Actor, change: &Change) -> bool {
+        match change {
+            Change::Room(session) => self.may_read(actor, session),
+            Change::Harness => true,
+        }
+    }
+
+    fn view(&self, actor: &Actor, session: HostedSession) -> Room {
+        let refusal = |action: &str| self.refusal(actor, on(&session, action_verb(action)));
+        Room {
+            refusals: Refusals {
+                terminate: refusal("terminate"),
+                relaunch: refusal("relaunch"),
+                delete: refusal("forget"),
+            },
+            project_name: session
+                .project
+                .as_deref()
+                .and_then(|project| self.host.project_name(project)),
+            first_question: session.state.is_live()
+                && self
+                    .claude
+                    .asks_for_trust(&session.id, Path::new(&session.cwd)),
+            state: session.state,
+            id: session.id,
+            name: session.key,
+            project_id: session.project,
+        }
+    }
+
+    fn harness_view(&self, actor: &Actor, state: HarnessState) -> HarnessView {
+        HarnessView {
+            state,
+            path: shown(self.harness.path()),
+            block: harness::block_to_copy(),
+            refusal: self.refusal(actor, change_harnesses()),
+        }
+    }
+
+    /// The Room `id`; one `actor` may not read does not exist for it.
+    fn readable(&self, actor: &Actor, id: &str) -> Result<HostedSession, RoomError> {
+        self.host
+            .hosted_sessions()
+            .into_iter()
+            .find(|session| session.id == id)
+            .filter(|session| self.may_read(actor, session))
+            .ok_or(RoomError::NotFound)
+    }
+
+    /// A Room shows to whoever may read its Projet and its session.
+    fn may_read(&self, actor: &Actor, session: &HostedSession) -> bool {
+        let project = session.project.as_ref().map(|project| {
+            Operation::new(ResourceKind::Project, Verb::Read)
+                .on(project)
+                .in_projects([project])
+        });
+        project
+            .into_iter()
+            .chain([on(session, Verb::Read)])
+            .all(|operation| self.host.authorize(actor, &operation).is_allowed())
+    }
+
+    fn needs_harness(&self) -> Result<(), RoomError> {
+        if self.harness.is_declared() {
+            Ok(())
+        } else {
+            Err(RoomError::HarnessMissing)
+        }
+    }
+
+    fn check(&self, actor: &Actor, operation: Operation) -> Result<(), Denied> {
+        self.host.authorize(actor, &operation).into_result()
+    }
+
+    fn refusal(&self, actor: &Actor, operation: Operation) -> Option<String> {
+        self.check(actor, operation)
+            .err()
+            .map(|denied| denied.sentence().to_string())
+    }
+}
+
+impl From<HostedRefusal> for RoomError {
+    fn from(refusal: HostedRefusal) -> Self {
+        match refusal.denied {
+            Some(denied) => RoomError::Denied(denied),
+            None => RoomError::Core(refusal),
+        }
+    }
+}
+
+fn action_verb(action: &str) -> Verb {
+    Verb::Action(action.to_string())
+}
+
+/// The Operations are the ones the core checks on the same gesture.
+fn on(session: &HostedSession, verb: Verb) -> Operation {
+    Operation::new(ResourceKind::Session, verb)
+        .on(&session.id)
+        .in_projects(session.project.clone())
+}
+
+fn open_in(project: &str) -> Operation {
+    Operation::new(ResourceKind::Session, action_verb("open")).in_projects([project])
+}
+
+/// The harness file is a setting of the instance.
+fn change_harnesses() -> Operation {
+    Operation::new(ResourceKind::InstanceSettings, Verb::Update)
+}
+
+/// `name` as it is kept: on one line, without extra spaces.
+fn valid_name(name: &str) -> Result<String, RoomError> {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() {
+        return Err(RoomError::Invalid("A room needs a name.".into()));
+    }
+    if name.chars().count() > NAME_MAX {
+        return Err(RoomError::Invalid(format!(
+            "A room's name has at most {NAME_MAX} characters."
+        )));
+    }
+    if name.chars().any(char::is_control) {
+        return Err(RoomError::Invalid(
+            "A room's name has only visible characters.".into(),
+        ));
+    }
+    Ok(name)
+}
+
+/// `path` as a person reads it, from the home folder of this user.
+fn shown(path: &Path) -> String {
+    std::env::var_os("HOME")
+        .and_then(|home| Some(Path::new("~").join(path.strip_prefix(home).ok()?)))
+        .unwrap_or_else(|| path.to_path_buf())
+        .display()
+        .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_one_visible_line() {
+        assert_eq!(
+            valid_name("  Release \n planning ").unwrap(),
+            "Release planning"
+        );
+        for name in ["", "  ", "a\u{7}b", &"x".repeat(NAME_MAX + 1)] {
+            assert!(
+                matches!(valid_name(name), Err(RoomError::Invalid(_))),
+                "{name:?}"
+            );
+        }
+        assert!(valid_name(&"é".repeat(NAME_MAX)).is_ok());
+    }
+}

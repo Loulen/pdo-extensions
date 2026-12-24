@@ -1,0 +1,230 @@
+// The page of Room (`topbar/end`), in three zones: the Rooms (RoomList), the
+// centre (SharedScreen), Claude and its terminal (ClaudePane). Its deep link is
+// `#/ext/room/topbar/end/<room id>`.
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { AudioLines, Copy, Plus, RotateCcw, Square, Trash2 } from "lucide-react";
+import { Button, ConfirmDialog, IconButton, copyToClipboard, toast, type PageShell } from "@pdo/extension-ui";
+import { httpApi, type Api, type Room } from "./api";
+import ClaudePane from "./ClaudePane";
+import HarnessSetup from "./HarnessSetup";
+import { deepLink, groupRooms, isLive } from "./model";
+import NewRoomDialog from "./NewRoomDialog";
+import Notice from "./Notice";
+import { PanelRail, usePanelHotkeys, useStored } from "./panels";
+import RoomList, { type RoomGestures } from "./RoomList";
+import SharedScreen from "./SharedScreen";
+import { useRooms } from "./useRooms";
+
+/** How often the open Room is read again while nothing tells what changes, in ms. */
+const POLL_INTERVAL = 3000;
+
+export interface RoomPageProps {
+  /** Given by the core: `path` is what follows `#/ext/room/topbar/end/`. */
+  context?: { path?: string };
+  /** Given by the core: shows another path of the page. */
+  navigate?: (path: string) => void;
+  shell?: PageShell;
+  /** For the tests: a fake client of the API. */
+  api?: Api;
+}
+
+const say = (error: unknown) => toast(error instanceof Error ? error.message : String(error), "error");
+
+export default function RoomPage({ context, navigate, shell, api = httpApi }: RoomPageProps) {
+  const { rooms, projects, harness, openRefusals, failed, reload, addHarness, checkHarness } = useRooms(api);
+  const path = context?.path ?? "";
+  const [selected, setSelected] = useState(path);
+  useEffect(() => setSelected(path), [path]);
+  const show = useCallback(
+    (id: string) => {
+      setSelected(id);
+      navigate?.(id);
+    },
+    [navigate],
+  );
+  const room = rooms?.find((r) => r.id === selected) ?? null;
+  const live = !!room && isLive(room);
+
+  // Nothing tells that Claude's first question was answered.
+  const poll = live && (room.first_question || room.state === "starting");
+  useEffect(() => {
+    if (!poll) return;
+    const timer = setInterval(() => void reload().catch(() => {}), POLL_INTERVAL);
+    return () => clearInterval(timer);
+  }, [poll, reload]);
+
+  // ------------------------------------------------------------- the gestures
+  const [creating, setCreating] = useState<{ project: string | null } | null>(null);
+  const [deleting, setDeleting] = useState<Room | null>(null);
+  /** The Room whose session is being ended or launched again. */
+  const [busy, setBusy] = useState<string | null>(null);
+  const gestures = useMemo<RoomGestures>(() => {
+    const run = (gesture: (id: string) => Promise<unknown>) => (r: Room) => {
+      setBusy(r.id);
+      gesture(r.id)
+        .then(reload)
+        .catch(say)
+        .finally(() => setBusy(null));
+    };
+    return {
+      copyLink: (r) =>
+        void copyToClipboard(deepLink(r.id)).then((copied) =>
+          toast(copied ? `Link to “${r.name}” copied` : "Could not copy the link.", copied ? "info" : "error"),
+        ),
+      terminate: run(api.terminate),
+      relaunch: run(api.relaunch),
+      remove: setDeleting,
+    };
+  }, [api, reload]);
+  const open = async (name: string, projectId: string) => {
+    const opened = await api.open(name, projectId);
+    await reload().catch(say);
+    setCreating(null);
+    show(opened.id);
+  };
+  const remove = async (r: Room) => {
+    await api.remove(r.id);
+    await reload().catch(say);
+    if (selected === r.id) show("");
+  };
+
+  const ready = harness?.state === "declared";
+  const newRefusal = (projectId?: string) => {
+    if (harness && !ready) return "Add the claude-voice harness first.";
+    if (projectId !== undefined) return openRefusals.get(projectId);
+    if (projects.length === 0) return "A room is in a Project, and you have none.";
+    return projects.every((p) => openRefusals.has(p.id)) ? openRefusals.get(projects[0].id) : undefined;
+  };
+
+  // --------------------------------------------------------------- the panels
+  const [listFolded, setListFolded] = useStored("pdo-room-list-folded", "");
+  const [claudeFolded, setClaudeFolded] = useStored("pdo-room-claude-folded", "");
+  const toggleList = () => setListFolded(listFolded ? "" : "1");
+  const toggleClaude = () => setClaudeFolded(claudeFolded ? "" : "1");
+  usePanelHotkeys(toggleList, () => live && toggleClaude());
+  const enlarged = !!listFolded && !!claudeFolded;
+  const enlarge = () => {
+    setListFolded(enlarged ? "" : "1");
+    setClaudeFolded(enlarged ? "" : "1");
+  };
+
+  // --------------------------------------------------------- the core's header
+  const project = room?.project_name ?? room?.project_id;
+  useEffect(() => {
+    shell?.setBreadcrumb([project, room?.name].filter((crumb): crumb is string => !!crumb));
+  }, [shell, project, room?.name]);
+  useEffect(() => {
+    shell?.setActions(
+      room && (
+        <>
+          <IconButton icon={Copy} label="Copy link" onClick={() => gestures.copyLink(room)} />
+          {live && (
+            <Button
+              icon={Square}
+              disabled={busy === room.id}
+              disabledReason={room.refusals.terminate ?? undefined}
+              onClick={() => gestures.terminate(room)}
+            >
+              Terminate
+            </Button>
+          )}
+        </>
+      ),
+    );
+  }, [shell, room, live, busy, gestures]);
+  useEffect(() => () => shell?.setActions(null), [shell]);
+
+  // An open menu or dialog takes Escape: the core would close the page too.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && document.querySelector(".d-pop, [role='menu'], dialog[open]")) e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+
+  const centre = () => {
+    if (!rooms || !harness) {
+      if (!failed) return <p className="m-auto text-md text-text-3">Loading…</p>;
+      return (
+        <Notice icon={AudioLines} title="The rooms could not be read" text={failed}>
+          <Button onClick={() => void reload().catch(say)}>Try again</Button>
+        </Notice>
+      );
+    }
+    if (room && live) return <SharedScreen room={room} enlarged={enlarged} onEnlarge={enlarge} />;
+    if (!ready) return <HarnessSetup harness={harness} onAdd={() => addHarness().catch(say)} onCheck={() => checkHarness().catch(say)} />;
+    if (room) {
+      return (
+        <Notice icon={AudioLines} title={`“${room.name}” is terminated`} text="Relaunch it to go on with the same conversation.">
+          <div className="flex gap-2">
+            <Button icon={Trash2} disabled={busy === room.id} disabledReason={room.refusals.delete ?? undefined} onClick={() => gestures.remove(room)}>
+              Delete
+            </Button>
+            <Button
+              tone="primary"
+              icon={RotateCcw}
+              disabled={busy === room.id}
+              disabledReason={room.refusals.relaunch ?? undefined}
+              onClick={() => gestures.relaunch(room)}
+            >
+              Relaunch
+            </Button>
+          </div>
+        </Notice>
+      );
+    }
+    return (
+      <Notice
+        icon={AudioLines}
+        title={selected ? "This room no longer exists" : rooms.length ? "No room open" : "No room yet"}
+        text={rooms.length ? "Pick a room in the list, or open a new one." : "A room is a Claude Code session in one of your Projects, to work with Claude from here."}
+      >
+        <Button tone="primary" icon={Plus} disabledReason={newRefusal()} onClick={() => setCreating({ project: null })}>
+          New room
+        </Button>
+      </Notice>
+    );
+  };
+
+  return (
+    <div className="flex h-full min-h-0 w-full min-w-0 flex-1 bg-surface-0 text-text" data-testid="room-page">
+      {listFolded ? (
+        <PanelRail side="left" label="Rooms" expandLabel="Show the rooms" onExpand={toggleList} />
+      ) : (
+        <RoomList
+          groups={groupRooms(rooms ?? [], projects)}
+          selected={selected || null}
+          newRefusal={newRefusal}
+          gestures={gestures}
+          onSelect={show}
+          onNew={(projectId) => setCreating({ project: projectId ?? room?.project_id ?? null })}
+          onCollapse={toggleList}
+        />
+      )}
+      <main className="flex min-h-0 min-w-0 flex-1 flex-col">{centre()}</main>
+      {room && live && <ClaudePane room={room} collapsed={!!claudeFolded} onToggle={toggleClaude} />}
+      {creating && (
+        <NewRoomDialog
+          projects={projects}
+          initialProject={creating.project}
+          refusal={(id) => openRefusals.get(id)}
+          onOpen={open}
+          onClose={() => setCreating(null)}
+        />
+      )}
+      {deleting && (
+        <ConfirmDialog
+          title={`Delete “${deleting.name}”?`}
+          actionLabel="Delete"
+          pendingLabel="Deleting…"
+          danger
+          onConfirm={() => remove(deleting)}
+          onClose={() => setDeleting(null)}
+        >
+          <p className="text-md text-text-2">You will not be able to go on with its conversation.</p>
+        </ConfirmDialog>
+      )}
+    </div>
+  );
+}

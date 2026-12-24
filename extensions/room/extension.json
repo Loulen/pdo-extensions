@@ -1,0 +1,15 @@
+{
+  "id": "room",
+  "name": "Room",
+  "description": "Open a Claude Code session in a Project and work with it from the browser, its terminal at hand.",
+  "bin": "room-extension",
+  "ui": "room.js",
+  "readme": "README.md",
+  "contract": "1.0",
+  "hooks": ["on_event"],
+  "adds": {
+    "screens": ["Room"],
+    "web_addresses": ["/ext/room/"]
+  },
+  "publish": false
+}

@@ -1,0 +1,94 @@
+// The client of Room's API (`/ext/room/v1`, src/http.rs), and what the page
+// reads of the core's (`/projects`).
+import { openProbedSocket, type ProbedSocket } from "@pdo/extension-ui";
+
+/** What a refusal says when the extension of rights gave no sentence: the core's. */
+const GENERIC_REFUSAL = "You don't have the rights to do this.";
+
+export interface Room {
+  /** Its session's: what its terminal is opened by. */
+  id: string;
+  name: string;
+  project_id: string | null;
+  project_name: string | null;
+  state: "starting" | "running" | "awaiting_user" | "ended";
+  /** Claude Code asks if its folder is trusted, before anything else. */
+  first_question: boolean;
+  /** Why I may not make each gesture; `null` when I may. */
+  refusals: Record<"terminate" | "relaunch" | "delete", string | null>;
+}
+
+export interface Harness {
+  state: "declared" | "missing" | "by_hand";
+  /** The instance's harness file. */
+  path: string;
+  /** What to copy into it by hand. */
+  block: string;
+  /** Why I may not add it; `null` when I may. */
+  refusal: string | null;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+}
+
+export class ApiError extends Error {
+  readonly slug: string;
+  constructor(message: string, slug: string) {
+    super(message);
+    this.slug = slug;
+  }
+}
+
+/** What the page calls: an interface, so that a test gives a fake one. */
+export interface Api {
+  rooms(): Promise<Room[]>;
+  open(name: string, projectId: string): Promise<Room>;
+  terminate(id: string): Promise<Room>;
+  relaunch(id: string): Promise<Room>;
+  remove(id: string): Promise<void>;
+  /** Why I may not open a Room in a Project; `null` when I may. */
+  openRefusal(projectId: string): Promise<string | null>;
+  harness(): Promise<Harness>;
+  addHarness(): Promise<Harness>;
+  /** The Projects I may read. */
+  projects(): Promise<Project[]>;
+  /** Tells when something is to be read again. */
+  events(): ProbedSocket;
+}
+
+const BASE = "/ext/room/v1";
+const roomPath = (id: string) => `${BASE}/rooms/${encodeURIComponent(id)}`;
+
+async function call<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+  const response = await fetch(path, {
+    method,
+    ...(body !== undefined && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  });
+  const text = await response.text();
+  if (response.ok) return (text ? JSON.parse(text) : undefined) as T;
+  let error: { error?: string; message?: string; sentence?: string } = {};
+  try {
+    error = JSON.parse(text) ?? {};
+  } catch {
+    // Not from Room: a proxy, a daemon that stops.
+  }
+  // A refusal reads as its sentence, never as its technical reason.
+  const shown = response.status === 403 ? (error.sentence ?? GENERIC_REFUSAL) : error.message;
+  throw new ApiError(shown || `PDO answered with the error ${response.status}.`, error.error ?? "internal");
+}
+
+export const httpApi: Api = {
+  rooms: () => call(`${BASE}/rooms`),
+  open: (name, projectId) => call(`${BASE}/rooms`, "POST", { name, project_id: projectId }),
+  terminate: (id) => call(`${roomPath(id)}/terminate`, "POST"),
+  relaunch: (id) => call(`${roomPath(id)}/relaunch`, "POST"),
+  remove: (id) => call(roomPath(id), "DELETE"),
+  openRefusal: async (projectId) =>
+    (await call<{ open: string | null }>(`${BASE}/rights?project=${encodeURIComponent(projectId)}`)).open,
+  harness: () => call(`${BASE}/harness`),
+  addHarness: () => call(`${BASE}/harness`, "POST"),
+  projects: () => call("/projects"),
+  events: () => openProbedSocket(`${BASE}/events`),
+};
