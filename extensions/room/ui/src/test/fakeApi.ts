@@ -35,6 +35,7 @@ export class FakeApi implements Api {
       waiting: false,
       voice_requests: "on",
       mine: true,
+      launched_by: { actor: { kind: "identified", namespace: "iam", id: "alice" }, name: "Alice Martin", avatar_url: null },
       sound: extra.state === "ended" ? null : { state: "ready" },
       screen: null,
       call: null,

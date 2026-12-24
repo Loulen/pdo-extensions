@@ -1,19 +1,24 @@
 //! The Appels: one at most for each Room, from its first Participant to its
-//! last. The sound of Claude Code's own voice call goes through the virtual
-//! microphone and speaker of the Room (`sound`); a Participant's goes through
-//! its WebSocket (`http`).
-//!
-//! For now one Participant at a time: the next one is refused, with the name of
-//! who is there.
+//! last. Every Participant hears the others and Claude, never itself; Claude
+//! hears them all, unless it is on pause (Pause Claude). The sound of Claude
+//! Code's own voice call goes through the virtual microphone and speaker of the
+//! Room (`sound`); a Participant's goes through its WebSocket (`http`).
 //!
 //! Claude Code says nowhere that it is in a call: it is, as long as it records
-//! the virtual microphone. The page types the command that starts its call and
-//! the keys that end it (`ui/src/call/terminal.ts`).
+//! the virtual microphone. A page types the command that starts its call and
+//! the keys that end it (`ui/src/call/terminal.ts`), and it is decided here
+//! which one: two that arrive or leave together would otherwise both do it, or
+//! neither. The first Participant is asked to call Claude, the last one ends its
+//! call.
+//!
+//! When the last one goes without a word (a tab closed), Claude's call stays
+//! open and hears silence: the pages are told, until it ends.
 
 pub mod voice;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -26,11 +31,14 @@ use tokio::task::JoinSet;
 use tokio::time::MissedTickBehavior;
 
 use crate::sound::Sounds;
-use voice::{Reserve, Speech, FRAME, FRAME_BYTES};
+use voice::{Limiter, Reserve, Speech, Sum, FRAME, FRAME_BYTES};
 
 /// The frames that wait for a Participant whose connection is slow; the next
 /// ones are lost for it.
 const WAITING: usize = 10;
+
+/// Those that wait to be written into the virtual microphone.
+const WAITING_FOR_CLAUDE: usize = 3;
 
 /// How often it is looked whether Claude is in the call.
 const LOOK: Duration = Duration::from_secs(1);
@@ -39,6 +47,10 @@ const LOOK: Duration = Duration::from_secs(1);
 /// and types, then Claude Code connects.
 const JOINING: Duration = Duration::from_secs(20);
 
+/// The same, once the page that calls it is gone: the command was typed, or
+/// never will be.
+const JOINING_ALONE: Duration = Duration::from_secs(5);
+
 /// Between two attempts at a virtual device that does not answer.
 const RETRY: Duration = Duration::from_millis(500);
 
@@ -46,7 +58,9 @@ const RETRY: Duration = Duration::from_millis(500);
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CallView {
     pub claude: ClaudeInCall,
-    /// The first to join, first.
+    /// Who put Claude on pause: it hears nobody.
+    pub paused_by: Option<Person>,
+    /// The first to join, first. Nobody: Claude's call was left open.
     pub participants: Vec<ParticipantView>,
 }
 
@@ -82,14 +96,27 @@ pub struct Person {
 #[derive(Debug, Clone)]
 pub struct Told {
     pub call: CallView,
+    /// Who is to call Claude, the last time somebody was.
+    pub caller: Option<Caller>,
     pub over: Option<String>,
+}
+
+/// A Participant, asked to call Claude.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Caller {
+    participant: u64,
+    /// Another one each time.
+    turn: u64,
 }
 
 /// Where Claude's own call stands.
 #[derive(Clone, Copy)]
 enum Claude {
-    /// It is asked to join, until then.
-    Called(Instant),
+    /// The page of this Participant is asked to call it. It has until then.
+    Called {
+        by: u64,
+        until: Instant,
+    },
     In,
     Ended,
 }
@@ -101,6 +128,7 @@ struct Participant {
     speech: Speech,
     reserve: Reserve,
     /// What it hears.
+    limiter: Limiter,
     ear: mpsc::Sender<Vec<u8>>,
 }
 
@@ -108,8 +136,15 @@ struct State {
     participants: Vec<Participant>,
     claude: Claude,
     claude_speech: Speech,
+    claude_reserve: Reserve,
+    claude_limiter: Limiter,
     /// Claude waits for an answer in its terminal.
     waiting: bool,
+    paused_by: Option<Person>,
+    caller: Option<Caller>,
+    /// The last Participant, gone from the others, while its page ends Claude's
+    /// call.
+    leaver: Option<u64>,
     /// The last word was said: what still runs announces nothing.
     over: bool,
 }
@@ -118,21 +153,26 @@ struct Call {
     room: String,
     state: Mutex<State>,
     told: watch::Sender<Told>,
-    /// What carries its sound, and looks at Claude.
-    work: Mutex<JoinSet<()>>,
+    /// What carries its sound, as long as somebody is there.
+    sound: Mutex<JoinSet<()>>,
+    /// What looks at Claude.
+    look: Mutex<JoinSet<()>>,
     changed: Changed,
 }
 
 type Changed = Arc<dyn Fn(&str, Option<CallView>) + Send + Sync>;
 /// Whether the Claude Code of a session waits for an answer. Blocking.
 type Waits = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+/// By Room.
+type Live = HashMap<String, Arc<Call>>;
 
 pub struct Calls {
     sounds: Arc<Sounds>,
     waits: Waits,
     changed: Changed,
-    /// By Room.
-    live: Mutex<HashMap<String, Arc<Call>>>,
+    live: Mutex<Live>,
+    /// The Rooms where it was looked for a call of Claude left open.
+    looked: Mutex<HashSet<String>>,
 }
 
 /// The place of a Participant in an Appel; it leaves when it is dropped.
@@ -155,18 +195,39 @@ impl Calls {
             waits: Arc::new(waits),
             changed: Arc::new(changed),
             live: Mutex::default(),
+            looked: Mutex::default(),
         })
     }
 
     /// The Appel of the Room `room`, if there is one.
     pub fn of(&self, room: &str) -> Option<CallView> {
         let call = lock(&self.live).get(room).cloned()?;
-        let view = lock(&call.state).view();
-        Some(view)
+        let shown = lock(&call.state).shown();
+        shown
     }
 
-    /// Seats `person` in the Appel of `room`, which starts with it; or says why
-    /// it cannot. What it hears comes from the receiver.
+    /// Looks, once, for a call of Claude left open in `room` before the
+    /// extension started. Blocking, from a task's runtime.
+    pub fn find_left_open(self: &Arc<Self>, room: &str) {
+        if !self.sounds.is_ready(room) || lock(&self.looked).contains(room) {
+            return;
+        }
+        let Some(records) = self.sounds.is_recorded(room) else {
+            return;
+        };
+        lock(&self.looked).insert(room.into());
+        if !records {
+            return;
+        }
+        let mut live = lock(&self.live);
+        if !live.contains_key(room) {
+            let call = self.start(&mut live, room, Claude::In);
+            call.tell(&lock(&call.state));
+        }
+    }
+
+    /// Seats `person` in the Appel of `room`, which starts with the first one;
+    /// or says why it cannot. What it hears comes from the receiver.
     pub async fn join(
         self: &Arc<Self>,
         room: &str,
@@ -175,79 +236,120 @@ impl Calls {
         if !self.sounds.is_ready(room) {
             return Err("This room has no sound for now.".into());
         }
-        // Left open by who closed their tab, Claude's call is not started again.
-        let claude = match self.claude_records(room).await {
-            Some(true) => Claude::In,
-            _ => Claude::Called(Instant::now() + JOINING),
-        };
-        let mut live = lock(&self.live);
-        if let Some(there) = live.get(room).and_then(|call| lock(&call.state).first()) {
-            return Err(if there.actor == person.actor {
-                "You are already in this call, from another tab or browser.".into()
-            } else {
-                format!(
-                    "{} is in the call. For now, one person at a time.",
-                    there.name
-                )
-            });
-        }
-        static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let number = LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let records = self.claude_records(room).await;
+        static LAST: AtomicU64 = AtomicU64::new(1);
+        let number = LAST.fetch_add(1, Ordering::Relaxed);
         let (ear, heard) = mpsc::channel(WAITING);
-        let state = State {
-            participants: vec![Participant {
-                id: number,
-                person,
-                muted: false,
-                speech: Speech::default(),
-                reserve: Reserve::default(),
-                ear,
-            }],
-            claude,
-            claude_speech: Speech::default(),
-            waiting: false,
-            over: false,
+        let mut live = lock(&self.live);
+        let call = match live.get(room) {
+            Some(call) => call.clone(),
+            None => self.start(&mut live, room, Claude::Ended),
         };
-        let (told, follow) = watch::channel(Told {
-            call: state.view(),
-            over: None,
+        let mut state = lock(&call.state);
+        let first = state.participants.is_empty();
+        state.participants.push(Participant {
+            id: number,
+            person,
+            muted: false,
+            speech: Speech::default(),
+            reserve: Reserve::default(),
+            limiter: Limiter::default(),
+            ear,
         });
-        let call = Arc::new(Call {
-            room: room.into(),
-            state: Mutex::new(state),
-            told,
-            work: Mutex::default(),
-            changed: self.changed.clone(),
-        });
-        {
-            let mut work = lock(&call.work);
-            work.spawn(carry_to_claude(call.clone(), self.sounds.clone()));
-            work.spawn(carry_from_claude(call.clone(), self.sounds.clone()));
-            work.spawn(follow_claude(call.clone(), self.clone()));
+        if first {
+            call.carry_sound(&self.sounds);
+            match (state.claude, records) {
+                // Left open by who closed their tab, it is not started again.
+                (_, Some(true)) => state.claude = Claude::In,
+                (Claude::In, None) => {}
+                // It is being ended: called once that is done.
+                _ if state.leaver.is_some() => {}
+                _ => state.ask_to_call(number),
+            }
         }
-        live.insert(room.into(), call.clone());
-        call.tell(&lock(&call.state));
+        call.tell(&state);
+        drop(state);
+        let told = call.told.subscribe();
         let seat = Seat {
             id: number.to_string(),
             number,
             calls: self.clone(),
             call,
         };
-        Ok((seat, heard, follow))
+        Ok((seat, heard, told))
+    }
+
+    /// An Appel in `room`, without anybody yet.
+    fn start(self: &Arc<Self>, live: &mut Live, room: &str, claude: Claude) -> Arc<Call> {
+        let state = State {
+            participants: Vec::new(),
+            claude,
+            claude_speech: Speech::default(),
+            claude_reserve: Reserve::default(),
+            claude_limiter: Limiter::default(),
+            waiting: false,
+            paused_by: None,
+            caller: None,
+            leaver: None,
+            over: false,
+        };
+        let told = watch::Sender::new(Told {
+            call: state.view(),
+            caller: None,
+            over: None,
+        });
+        let call = Arc::new(Call {
+            room: room.into(),
+            state: Mutex::new(state),
+            told,
+            sound: Mutex::default(),
+            look: Mutex::default(),
+            changed: self.changed.clone(),
+        });
+        lock(&call.look).spawn(follow_claude(call.clone(), self.clone()));
+        live.insert(room.into(), call.clone());
+        call
     }
 
     /// The Appel of `room` is over, its session with it: `why`, for who is
     /// there.
     pub fn end(&self, room: &str, why: &str) {
-        let call = lock(&self.live).remove(room);
-        if let Some(call) = call {
-            lock(&call.work).abort_all();
-            let mut state = lock(&call.state);
-            state.over = true;
+        lock(&self.looked).remove(room);
+        let mut live = lock(&self.live);
+        if let Some(call) = live.get(room).cloned() {
+            self.remove(&mut live, &call, &mut lock(&call.state));
             call.told
                 .send_modify(|told| told.over = Some(why.to_string()));
-            (self.changed)(room, None);
         }
+    }
+
+    fn remove(&self, live: &mut Live, call: &Call, state: &mut State) {
+        state.over = true;
+        lock(&call.sound).abort_all();
+        lock(&call.look).abort_all();
+        live.remove(&call.room);
+        (self.changed)(&call.room, None);
+    }
+
+    /// Changes the state of `call`, then tells it; nobody there and Claude
+    /// neither, it is over.
+    fn change(&self, call: &Call, change: impl FnOnce(&mut State) -> bool) {
+        let mut live = lock(&self.live);
+        let mut state = lock(&call.state);
+        if state.over || !change(&mut state) {
+            return;
+        }
+        if state.participants.is_empty() {
+            // Claude hears silence, and Room listens to nothing.
+            lock(&call.sound).abort_all();
+            state.claude_reserve.clear();
+            state.claude_speech = Speech::default();
+            state.paused_by = None;
+            if state.leaver.is_none() && matches!(state.claude, Claude::Ended) {
+                return self.remove(&mut live, call, &mut state);
+            }
+        }
+        call.tell(&state);
     }
 
     /// Whether Claude records what is said in `room`; `None` when nothing tells.
@@ -266,86 +368,141 @@ impl Calls {
 
 impl Seat {
     /// Its Participant says `frame`; one of another size is not a frame.
-    pub fn say(&self, frame: Vec<u8>) {
-        if frame.len() != FRAME_BYTES {
+    pub fn say(&self, frame: &[u8]) {
+        let Some(frame) = voice::frame(frame) else {
             return;
+        };
+        let mut state = lock(&self.call.state);
+        if let Some(me) = state.participant(self.number).filter(|me| !me.muted) {
+            me.speech.hear(&frame);
+            me.reserve.push(frame);
         }
-        self.change(|me| {
-            if !me.muted {
-                me.speech.hear(&frame);
-                me.reserve.push(frame);
-            }
-            false
-        });
     }
 
     pub fn mute(&self, muted: bool) {
-        self.change(|me| {
+        self.change(|state, me| {
+            let me = state.participant(me)?;
             me.muted = muted;
             me.reserve.clear();
             me.speech.stop();
             me.speech.look();
-            true
+            Some(())
         });
     }
 
-    /// Changes its Participant, and tells it when `change` says so.
-    fn change(&self, change: impl FnOnce(&mut Participant) -> bool) {
-        let mut state = lock(&self.call.state);
-        let me = state.participants.iter_mut().find(|p| p.id == self.number);
-        if me.is_some_and(change) {
-            self.call.tell(&state);
-        }
+    /// Pause Claude, for the whole Room.
+    pub fn pause_claude(&self, paused: bool) {
+        self.change(|state, me| {
+            let me = state.participant(me)?.person.clone();
+            // Already on pause, it stays so by who asked first.
+            let by = state.paused_by.take().unwrap_or(me);
+            state.paused_by = paused.then_some(by);
+            Some(())
+        });
     }
 
-    /// The page asks Claude to join.
-    pub fn claude_called(&self) {
-        self.call
-            .move_claude(|_| Claude::Called(Instant::now() + JOINING));
+    /// « Call Claude again »: its page is asked to, unless another one is.
+    pub fn call_claude(&self) {
+        self.change(|state, me| {
+            state.participant(me)?;
+            let free = matches!(state.claude, Claude::Ended) && state.leaver.is_none();
+            free.then(|| state.ask_to_call(me))
+        });
     }
 
-    /// The page could not ask: Claude is not in the call.
+    /// Its page was asked to call Claude, and could not.
     pub fn claude_not_called(&self) {
-        self.call.move_claude(|now| match now {
-            Claude::Called(_) => Claude::Ended,
-            other => other,
+        self.change(|state, me| {
+            let mine = matches!(state.claude, Claude::Called { by, .. } if by == me);
+            mine.then(|| state.claude = Claude::Ended)
         });
+    }
+
+    /// Its Participant leaves. Whether it is the last one: its page then ends
+    /// Claude's call, before the seat is dropped.
+    pub fn leave(&self) -> bool {
+        let mut last = false;
+        self.change(|state, me| {
+            state.participant(me)?;
+            state.participants.retain(|p| p.id != me);
+            let alone = state.participants.is_empty() && state.leaver.is_none();
+            last = alone && !matches!(state.claude, Claude::Ended);
+            if last {
+                state.leaver = Some(me);
+            }
+            Some(())
+        });
+        last
+    }
+
+    /// `change` is given its number; `None`, and nothing changed.
+    fn change(&self, change: impl FnOnce(&mut State, u64) -> Option<()>) {
+        let me = self.number;
+        self.calls
+            .change(&self.call, |state| change(state, me).is_some());
     }
 }
 
 impl Drop for Seat {
     fn drop(&mut self) {
-        let mut live = lock(&self.calls.live);
-        let mut state = lock(&self.call.state);
-        state.participants.retain(|p| p.id != self.number);
-        if !state.participants.is_empty() {
-            self.call.tell(&state);
-            return;
-        }
-        lock(&self.call.work).abort_all();
-        state.over = true;
-        let room = &self.call.room;
-        if live.get(room).is_some_and(|c| Arc::ptr_eq(c, &self.call)) {
-            live.remove(room);
-            (self.calls.changed)(room, None);
-        }
+        self.change(|state, me| {
+            state.participants.retain(|p| p.id != me);
+            if let Claude::Called { by, until } = &mut state.claude {
+                if *by == me {
+                    *until = (*until).min(Instant::now() + JOINING_ALONE);
+                }
+            }
+            if state.leaver == Some(me) {
+                state.leaver = None;
+                // Who came meanwhile waits for Claude.
+                let next = state.participants.first().map(|p| p.id);
+                if let Some(next) = next.filter(|_| !matches!(state.claude, Claude::In)) {
+                    state.ask_to_call(next);
+                }
+            }
+            Some(())
+        });
+    }
+}
+
+impl Told {
+    /// Which time `seat` is asked to call Claude, if it is the one.
+    pub fn to_call(&self, seat: &Seat) -> Option<u64> {
+        let caller = self.caller.filter(|c| c.participant == seat.number)?;
+        Some(caller.turn)
     }
 }
 
 impl State {
-    fn first(&self) -> Option<Person> {
-        self.participants.first().map(|p| p.person.clone())
+    fn participant(&mut self, id: u64) -> Option<&mut Participant> {
+        self.participants.iter_mut().find(|p| p.id == id)
+    }
+
+    fn ask_to_call(&mut self, participant: u64) {
+        self.claude = Claude::Called {
+            by: participant,
+            until: Instant::now() + JOINING,
+        };
+        let turn = self.caller.map_or(1, |last| last.turn + 1);
+        self.caller = Some(Caller { participant, turn });
+    }
+
+    /// What the pages show: no Appel when nobody is there, unless Claude is.
+    fn shown(&self) -> Option<CallView> {
+        let left_open = matches!(self.claude, Claude::In) && self.leaver.is_none();
+        (left_open || !self.participants.is_empty()).then(|| self.view())
     }
 
     fn view(&self) -> CallView {
         CallView {
             claude: match self.claude {
-                Claude::Called(_) => ClaudeInCall::Joining,
+                Claude::Called { .. } => ClaudeInCall::Joining,
                 Claude::Ended => ClaudeInCall::Ended,
                 Claude::In if self.waiting => ClaudeInCall::Waiting,
                 Claude::In if self.claude_speech.speaks() => ClaudeInCall::Speaking,
                 Claude::In => ClaudeInCall::Listening,
             },
+            paused_by: self.paused_by.clone(),
             participants: self
                 .participants
                 .iter()
@@ -363,65 +520,90 @@ impl State {
 impl Call {
     /// Tells `state`, which changed, to its Participants and to the pages.
     fn tell(&self, state: &State) {
-        if state.over {
-            return;
-        }
         let view = state.view();
-        self.told.send_modify(|told| told.call = view.clone());
-        (self.changed)(&self.room, Some(view));
+        self.told.send_modify(|told| {
+            told.call = view;
+            told.caller = state.caller;
+        });
+        (self.changed)(&self.room, state.shown());
     }
 
-    fn move_claude(&self, to: impl FnOnce(Claude) -> Claude) {
-        let mut state = lock(&self.state);
-        state.claude = to(state.claude);
-        self.tell(&state);
+    /// Carries the voices, from now on.
+    fn carry_sound(self: &Arc<Self>, sounds: &Arc<Sounds>) {
+        let (to_claude, for_claude) = mpsc::channel(WAITING_FOR_CLAUDE);
+        let mut carried = JoinSet::new();
+        carried.spawn(mix(self.clone(), to_claude));
+        carried.spawn(carry_to_claude(self.clone(), sounds.clone(), for_claude));
+        carried.spawn(carry_from_claude(self.clone(), sounds.clone()));
+        // What carried them before stops.
+        *lock(&self.sound) = carried;
     }
 
-    /// The next frame of the virtual microphone.
-    fn for_claude(&self) -> Vec<u8> {
+    /// The next 20 ms: gives each Participant its Mélange, and returns
+    /// Claude's.
+    fn next(&self) -> Vec<u8> {
         let mut state = lock(&self.state);
-        let people = &mut state.participants;
-        let voices: Vec<_> = people.iter_mut().filter_map(|p| p.reserve.take()).collect();
-        voice::mix(voices)
-    }
-
-    /// Claude says `frame`, to everyone.
-    fn claude_says(&self, frame: &[u8]) {
-        let mut state = lock(&self.state);
-        state.claude_speech.hear(frame);
-        for participant in &state.participants {
-            // Full: this one is late, the others do not wait.
-            let _ = participant.ear.try_send(frame.to_vec());
-        }
-    }
-
-    /// Looks at who speaks.
-    fn look(&self) {
-        let mut state = lock(&self.state);
-        let mut changed = state.claude_speech.look();
-        for participant in &mut state.participants {
+        let State {
+            participants,
+            claude_speech,
+            claude_reserve,
+            claude_limiter,
+            paused_by,
+            ..
+        } = &mut *state;
+        let claude = claude_reserve.take();
+        let voices: Vec<_> = participants.iter_mut().map(|p| p.reserve.take()).collect();
+        let people = Sum::of(voices.iter().flatten());
+        let spoken = voices.iter().flatten().count();
+        let mut changed = claude_speech.look();
+        for (participant, own) in participants.iter_mut().zip(&voices) {
             changed |= participant.speech.look();
+            if claude.is_none() && spoken == usize::from(own.is_some()) {
+                continue;
+            }
+            let mut heard = people.clone();
+            if let Some(own) = own {
+                heard = heard.without(own);
+            }
+            if let Some(claude) = &claude {
+                heard = heard.with(claude);
+            }
+            // Full: this one is late, the others do not wait.
+            let _ = participant.ear.try_send(participant.limiter.frame(&heard));
         }
-        if changed {
+        let for_claude = if paused_by.is_some() {
+            vec![0; FRAME_BYTES]
+        } else {
+            claude_limiter.frame(&people)
+        };
+        if changed && !state.over {
             self.tell(&state);
         }
+        for_claude
     }
 
+    fn claude_says(&self, frame: &[u8]) {
+        if let Some(frame) = voice::frame(frame) {
+            let mut state = lock(&self.state);
+            state.claude_speech.hear(&frame);
+            state.claude_reserve.push(frame);
+        }
+    }
+}
+
+impl State {
     /// `records`: whether Claude records the microphone, if anything tells.
-    fn saw_claude(&self, records: Option<bool>, waiting: bool) {
-        let mut state = lock(&self.state);
-        let claude = match (state.claude, records) {
+    /// Whether it changed.
+    fn saw_claude(&mut self, records: Option<bool>, waiting: bool) -> bool {
+        let before = self.view().claude;
+        self.claude = match (self.claude, records) {
             (_, Some(true)) => Claude::In,
             (Claude::In, Some(false)) => Claude::Ended,
-            (Claude::Called(limit), _) if Instant::now() > limit => Claude::Ended,
+            (Claude::Called { until, .. }, _) if Instant::now() > until => Claude::Ended,
             (same, _) => same,
         };
-        let before = state.view().claude;
-        state.claude = claude;
-        state.waiting = waiting;
-        if state.view().claude != before {
-            self.tell(&state);
-        }
+        self.waiting = waiting;
+        self.view().claude != before
     }
 }
 
@@ -431,34 +613,45 @@ async fn follow_claude(call: Arc<Call>, calls: Arc<Calls>) {
             calls.claude_records(&call.room),
             calls.claude_waits(&call.room)
         );
-        call.saw_claude(records, waits);
+        calls.change(&call, |state| state.saw_claude(records, waits));
         tokio::time::sleep(LOOK).await;
     }
 }
 
-/// Plays into the virtual microphone, at its pace, what Claude is to hear.
-async fn carry_to_claude(call: Arc<Call>, sounds: Arc<Sounds>) {
+/// Gives everyone what it hears, 20 ms at a time. Nothing waits here for a slow
+/// connection, nor for the sound server.
+async fn mix(call: Arc<Call>, to_claude: mpsc::Sender<Vec<u8>>) {
     let mut tick = tokio::time::interval(FRAME);
     // Caught up at once, what is late would stay late in the pipe.
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
+        tick.tick().await;
+        let _ = to_claude.try_send(call.next());
+    }
+}
+
+/// Plays into the virtual microphone what Claude is to hear.
+async fn carry_to_claude(
+    call: Arc<Call>,
+    sounds: Arc<Sounds>,
+    mut frames: mpsc::Receiver<Vec<u8>>,
+) {
+    loop {
+        let retry = tokio::time::Instant::now() + RETRY;
         let player = sounds.microphone(&call.room);
         let mut player = player.and_then(|command| started(command, Stdio::piped(), Stdio::null()));
-        let mut input = player.as_mut().and_then(|player| player.stdin.take());
-        let retry = Instant::now() + RETRY;
-        // Without a player, the time passes all the same.
-        while input.is_some() || Instant::now() < retry {
-            tick.tick().await;
-            call.look();
-            let frame = call.for_claude();
-            if let Some(pipe) = &mut input {
+        if let Some(mut pipe) = player.as_mut().and_then(|player| player.stdin.take()) {
+            // What waited for it is late.
+            while frames.try_recv().is_ok() {}
+            while let Some(frame) = frames.recv().await {
                 if pipe.write_all(&frame).await.is_err() {
-                    input = None;
+                    break;
                 }
             }
         }
         // It may have stopped: this looks at it, now and then.
         sounds.state(&call.room);
+        tokio::time::sleep_until(retry).await;
     }
 }
 

@@ -29,12 +29,16 @@ export interface Screen {
   href: string;
 }
 
-/** Somebody in a call. */
-export interface Participant {
-  id: string;
+/** Somebody, named as in the rest of PDO. */
+export interface Person {
   actor: Actor;
   name: string;
   avatar_url: string | null;
+}
+
+/** Somebody in a call. */
+export interface Participant extends Person {
+  id: string;
   muted: boolean;
   talking: boolean;
 }
@@ -43,6 +47,9 @@ export interface Participant {
 export interface Call {
   /** `waiting`: for an answer in its terminal. `ended`: its call is over, or did not start. */
   claude: "joining" | "listening" | "speaking" | "waiting" | "ended";
+  /** Who put Claude on pause, for everyone: it hears nobody. */
+  paused_by: Person | null;
+  /** Empty: Claude's call was left open, by who closed their tab. */
   participants: Participant[];
 }
 
@@ -61,11 +68,13 @@ export interface Room {
   voice_requests: "on" | "off" | "unknown";
   /** I launched it: Claude works with my account and my rights. */
   mine: boolean;
+  /** Who did, when PDO knows. */
+  launched_by: Person | null;
   /** `null` once it is terminated. */
   sound: Sound | null;
   /** `null`: Claude shows nothing. */
   screen: Screen | null;
-  /** `null`: nobody is in a call. */
+  /** `null`: nobody is in a call, Claude neither. */
   call: Call | null;
   /** Why I may not make each gesture; `null` when I may. */
   refusals: Record<"call" | "terminate" | "relaunch" | "delete", string | null>;

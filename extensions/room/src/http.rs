@@ -19,7 +19,8 @@
 //!   with each content: whoever keeps the last one seen, the page or anything
 //!   else in PDO, knows that there is a new one. `GET /v1/rooms` gives it too,
 //!   in `screen`. And `{"type": "call", "room": <id>, "call": <as in GET
-//!   /v1/rooms, or null>}` each time an Appel changes, down to who speaks.
+//!   /v1/rooms, or null>}` each time an Appel changes, down to who speaks. One
+//!   without participants is Claude's own call, left open.
 //!
 //! The socket of an Appel takes `session` × `take_control` on the session of the
 //! Room, and the key, which only a page of PDO can read (`origin`): else 403,
@@ -30,15 +31,20 @@
 //! pause, even muted: ten seconds without a message, and it is gone. The text
 //! messages:
 //!
-//! - from the page, `{"type": "mute", "muted": <bool>}`; `{"type": "calling"}`,
-//!   it asks Claude to join by its terminal, and `{"type": "not_called"}`, it
-//!   could not; `{"type": "heard", "frames": <number>}`, how many it received,
-//!   every ten;
+//! - from the page, `{"type": "mute", "muted": <bool>}`; `{"type": "pause",
+//!   "paused": <bool>}`, Pause Claude, for everyone; `{"type": "call_claude"}`,
+//!   to call it again; `{"type": "leaving"}`; `{"type": "heard", "frames":
+//!   <number>}`, how many it received, every ten;
 //! - to the page, `{"type": "joined", "me": <the id of its Participant>, "call"}`
 //!   first, then `{"type": "call", "call"}` at each change and every two
 //!   seconds; `{"type": "heard", "frames"}`, as the page does; `{"type":
-//!   "over", "message"}` before Room closes: the place is taken, the Room is
-//!   terminated, the right is gone.
+//!   "over", "message"}` before Room closes: the Room is terminated, the right
+//!   is gone;
+//! - to one page only, whoever arrives or leaves at the same time: `{"type":
+//!   "call_claude"}`, start Claude's call in its terminal, answered by
+//!   `{"type": "not_called"}` when it could not; and the answer to `leaving`,
+//!   `{"type": "leaving", "last": <bool>}`: the last one ends Claude's call,
+//!   then closes the socket.
 //!
 //! By `heard`, each side drops its sound rather than be more than a second
 //! ahead: on a connection too slow for it, the call has holes and no delay.
@@ -223,12 +229,14 @@ async fn listen(mut stream: SplitStream<WebSocket>, seat: &Seat, flow: &Flow) {
                     *frames += 1;
                     *frames % HEARD == 0
                 });
-                seat.say(frame.to_vec());
+                seat.say(&frame);
             }
             Message::Text(text) => match serde_json::from_str(&text) {
                 Ok(Asked::Mute { muted }) => seat.mute(muted),
-                Ok(Asked::Calling) => seat.claude_called(),
+                Ok(Asked::Pause { paused }) => seat.pause_claude(paused),
+                Ok(Asked::CallClaude) => seat.call_claude(),
                 Ok(Asked::NotCalled) => seat.claude_not_called(),
+                Ok(Asked::Leaving) => flow.leaves.send_modify(|last| *last = Some(seat.leave())),
                 Ok(Asked::Heard { frames }) => flow.arrived.store(frames, Ordering::Relaxed),
                 Err(_) => {}
             },
@@ -243,18 +251,22 @@ async fn listen(mut stream: SplitStream<WebSocket>, seat: &Seat, flow: &Flow) {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Asked {
     Mute { muted: bool },
-    Calling,
+    Pause { paused: bool },
+    CallClaude,
     NotCalled,
+    Leaving,
     Heard { frames: u64 },
 }
 
-/// How the frames of a Participant go, in both ways.
+/// How the frames of a Participant go, in both ways, and that it leaves.
 #[derive(Default)]
 struct Flow {
     /// How many it sent.
     heard: watch::Sender<u64>,
     /// How many it says it received.
     arrived: AtomicU64,
+    /// Once it leaves, whether it is the last one.
+    leaves: watch::Sender<Option<bool>>,
 }
 
 /// Ends when the caller may no longer take part in the Appel, with the reason.
@@ -348,13 +360,23 @@ async fn tell(
         .await
         .ok()?;
     let mut sent = 0;
+    let mut called = None;
     let mut frames = flow.heard.subscribe();
+    let mut leaves = flow.leaves.subscribe();
     let mut beat = tokio::time::interval(BEAT);
     beat.reset();
     loop {
+        let to_call = told.borrow().to_call(seat);
+        if to_call.is_some() && to_call != called {
+            called = to_call;
+            let call = json!({ "type": "call_claude" });
+            sink.send(Message::Text(call.to_string().into()))
+                .await
+                .ok()?;
+        }
         let message = tokio::select! {
-            frame = heard.recv() => {
-                let frame = frame?;
+            // It hears nothing more once it leaves.
+            Some(frame) = heard.recv() => {
                 if sent >= flow.arrived.load(Ordering::Relaxed) + AHEAD {
                     continue;
                 }
@@ -365,6 +387,10 @@ async fn tell(
                 let frames = *frames.borrow_and_update();
                 let heard = json!({ "type": "heard", "frames": frames });
                 Message::Text(heard.to_string().into())
+            }
+            _ = leaves.changed() => {
+                let last = *leaves.borrow_and_update();
+                Message::Text(json!({ "type": "leaving", "last": last }).to_string().into())
             }
             _ = told.changed() => described(&mut told),
             _ = beat.tick() => described(&mut told),

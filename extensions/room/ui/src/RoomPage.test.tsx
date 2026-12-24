@@ -278,9 +278,15 @@ describe("the sound of a room", () => {
     await user.hover(callButton());
     expect(screen.getByRole("tooltip")).toHaveTextContent("No sound: two packages are missing on the machine that runs PDO.");
     expect(within(list()).getByRole("region", { name: "Call" })).toHaveTextContent("through your Claude account");
-    api.change(room.id, { mine: false });
-    act(() => api.socket.deliver({ type: "rooms" }));
-    await waitFor(() => expect(within(list()).getByRole("region", { name: "Call" })).toHaveTextContent("the person who launched this room"));
+    // Without a person of the instance behind it, no first name.
+    for (const [launched_by, said] of [
+      [{ actor: { kind: "local_operator" }, name: "Local operator", avatar_url: null }, "through Local operator's Claude account. What you ask runs with Local operator's rights."],
+      [null, "through the Claude account of the person who launched this room"],
+    ] as const) {
+      api.change(room.id, { mine: false, launched_by });
+      act(() => api.socket.deliver({ type: "rooms" }));
+      await waitFor(() => expect(within(list()).getByRole("region", { name: "Call" })).toHaveTextContent(said));
+    }
   });
 
   it("offers no call in a terminated room", async () => {

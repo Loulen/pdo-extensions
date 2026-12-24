@@ -1,4 +1,4 @@
-import type { Call, Project, Room, Sound } from "./api";
+import type { Call, Person, Project, Room, Sound } from "./api";
 
 export const isLive = (room: Room) => room.state !== "ended";
 
@@ -8,14 +8,28 @@ export function claudeState(room: Room): { tone: "running" | "awaiting"; label: 
   return { tone: "running", label: room.state === "starting" ? "Starting" : "Running" };
 }
 
-/** What Claude does in a call, as its line in the list says it. */
-export const CLAUDE_IN_CALL: Record<Call["claude"], string> = {
+const CLAUDE_IN_CALL: Record<Call["claude"], string> = {
   joining: "Joining…",
   listening: "Listening",
   speaking: "Speaking",
   waiting: "Waiting for you",
   ended: "Call ended",
 };
+
+/** What Claude does in a call, as its line in the list says it. On pause, it
+ *  still asks for an approval, or leaves. */
+export function claudeInCall({ claude, paused_by }: Call): { label: string; tone: "awaiting" | "failed" | null } {
+  if (claude === "ended") return { label: CLAUDE_IN_CALL.ended, tone: "failed" };
+  if (claude === "waiting") return { label: CLAUDE_IN_CALL.waiting, tone: "awaiting" };
+  if (paused_by) return { label: `Paused by ${firstName(paused_by)}`, tone: "awaiting" };
+  return { label: CLAUDE_IN_CALL[claude], tone: null };
+}
+
+/** Claude is in its call, and nobody else. */
+export const isLeftOpen = (call: Call | null) => call?.participants.length === 0;
+
+/** « Bob » for Bob Leroy; whoever is no person of the instance has no first name. */
+export const firstName = ({ actor, name }: Person) => (actor.kind === "identified" ? name.split(" ")[0] : name);
 
 export interface Group extends Project {
   rooms: Room[];
@@ -75,7 +89,5 @@ export function callRefusal(room: Room): string | null {
   const problem = room.sound && soundProblem(room.sound);
   if (problem) return `${problem.title}.`;
   if (room.first_question) return "Claude asks a question first. Answer it in its terminal, then call.";
-  if (room.sound?.state !== "ready" || room.state === "starting") return "The room is starting.";
-  const there = room.call?.participants[0];
-  return there ? `${there.name} is in the call. For now, one person at a time.` : null;
+  return room.sound?.state !== "ready" || room.state === "starting" ? "The room is starting." : null;
 }

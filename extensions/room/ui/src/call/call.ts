@@ -2,7 +2,7 @@
 // outside every component, so that what shows it (the page, a bar on the other
 // screens) may come and go. One call at a time.
 import { openProbedSocket, type ProbedSocket } from "@pdo/extension-ui";
-import { ApiError, callSocketPath, type Call, type Room } from "../api";
+import { ApiError, callSocketPath, type Call, type Participant, type Room } from "../api";
 import { MicrophoneError, browserMedia, type Media, type MicrophoneProblem, type Sound } from "./media";
 import { TerminalError, claudeTerminal, type ClaudeTerminal } from "./terminal";
 
@@ -29,6 +29,8 @@ const STILL_HERE = 2000;
 /** How long Claude may take to leave once told, and to be there once called, in ms. */
 const LEAVES = 2500;
 const JOINS = 4000;
+/** How long the daemon may take to say whether I leave last, in ms. */
+const ANSWERS = 2000;
 
 export interface CurrentCall {
   room: Pick<Room, "id" | "name" | "project_name">;
@@ -36,6 +38,8 @@ export interface CurrentCall {
   phase: "starting" | "in" | "leaving";
   /** My id among the Participants, once I am one. */
   me: string | null;
+  /** What the call last said of me: I am no longer there while I leave. */
+  myself: Participant | null;
   muted: boolean;
   call: Call | null;
 }
@@ -86,6 +90,10 @@ const BLOCKED: Omit<CallNotice, "room"> = {
 const refusalNotice = (e: unknown): Omit<CallNotice, "room"> =>
   e instanceof ApiError && e.slug !== "internal" ? { title: "You are not in the call", text: e.message } : LOST;
 
+/** What to do when Claude's call could not be ended from here. */
+const byHand = (e: unknown) =>
+  `${e instanceof TerminalError ? e.message : "Its terminal does not answer."} To end its call, press Ctrl+X then H in its terminal.`;
+
 /** The pieces of one call, from Call to the end. */
 interface Line {
   over: AbortController;
@@ -93,6 +101,10 @@ interface Line {
   socket: ProbedSocket | null;
   /** The command being typed for Claude; it never fails. */
   calling: Promise<void> | null;
+  /** Has it erased: Claude is not to come. */
+  typing: AbortController;
+  /** Once I leave, whether I am the last one: Claude then leaves with me. */
+  last: boolean | null;
   /** The frames I sent, those the daemon received, and those I heard. */
   sent: number;
   arrived: number;
@@ -134,13 +146,15 @@ export class RoomCall {
       sound: null,
       socket: null,
       calling: null,
+      typing: new AbortController(),
+      last: null,
       sent: 0,
       arrived: 0,
       heard: 0,
       watchers: new Set(),
     };
     this.line = line;
-    this.set({ current: { room: { id, name, project_name }, phase: "starting", me: null, muted: false, call: null }, notice: null });
+    this.set({ current: { room: { id, name, project_name }, phase: "starting", me: null, myself: null, muted: false, call: null }, notice: null });
     try {
       const sound = await this.means.media.open(
         (frame) => this.say(line, frame),
@@ -196,17 +210,23 @@ export class RoomCall {
       if (++line.heard % HEARD === 0) this.tell(line, { type: "heard", frames: line.heard });
       return line.sound?.play(data);
     }
-    const message = JSON.parse(data) as { type: string; me: string; call: Call; message: string; frames: number };
+    const message = JSON.parse(data) as { type: string; me: string; call: Call; message: string; frames: number; last: boolean };
     if (message.type === "heard") {
       line.arrived = message.frames;
       return;
     }
     if (message.type === "over") return this.finish(line, { title: "You are not in the call", text: message.message });
+    if (message.type === "call_claude") return this.typeCall(line);
+    if (message.type === "leaving") {
+      line.last = message.last;
+      return line.watchers.forEach((look) => look());
+    }
     const joined = message.type === "joined";
-    this.change(line, joined ? { phase: "in", me: message.me, call: message.call } : { call: message.call });
+    const { call } = message;
+    const me = joined ? message.me : this.state.current?.me;
+    const myself = call.participants.find((p) => p.id === me) ?? this.state.current?.myself ?? null;
+    this.change(line, joined ? { phase: "in", me: message.me, myself, call } : { myself, call });
     if (joined && this.state.current?.muted) this.tell(line, { type: "mute", muted: true });
-    // Otherwise it was left in the call, by who closed their tab.
-    if (joined && message.call.claude === "joining") this.callClaude();
   }
 
   mute(muted: boolean) {
@@ -217,20 +237,29 @@ export class RoomCall {
     this.change(line, { muted });
   }
 
-  /** « Call Claude again », and the first time. */
+  /** « Pause Claude »: it hears nobody, for the whole Room. */
+  pauseClaude(paused: boolean) {
+    if (this.line) this.tell(this.line, { type: "pause", paused });
+  }
+
+  /** « Call Claude again »: the daemon then asks one page to, whoever clicked. */
   callClaude() {
-    const line = this.line;
-    const current = this.state.current;
-    if (!line || !current || line.calling || line.over.signal.aborted) return;
+    if (!this.line) return;
     this.set({ notice: null });
-    this.tell(line, { type: "calling" });
+    this.tell(this.line, { type: "call_claude" });
+  }
+
+  /** The daemon asks this page to start Claude's call. */
+  private typeCall(line: Line) {
+    const { room } = this.state.current!;
+    if (line.calling || line.over.signal.aborted) return this.tell(line, { type: "not_called" });
     line.calling = this.means.terminal
-      .startCall(current.room.id, line.over.signal)
+      .startCall(room.id, line.typing.signal)
       .catch((e: unknown) => {
         this.tell(line, { type: "not_called" });
         if (this.line !== line || line.over.signal.aborted) return;
         const text = e instanceof TerminalError ? e.message : "Claude's terminal does not answer.";
-        this.set({ notice: { room: current.room.id, title: "Claude is not in the call", text } });
+        this.set({ notice: { room: room.id, title: "Claude is not in the call", text } });
       })
       .finally(() => (line.calling = null));
   }
@@ -240,7 +269,19 @@ export class RoomCall {
     if (this.line) await this.leave(this.line, null);
   }
 
-  /** Leaves with Claude, then says why, if it was not asked. */
+  /** « End Claude's call », in a Room everyone left. */
+  async endLeftOpen(room: string) {
+    this.set({ notice: null });
+    try {
+      await this.means.terminal.endCall(room);
+      // Time for Claude to leave, and for the page to hear of it.
+      await new Promise((done) => setTimeout(done, LEAVES));
+    } catch (e) {
+      this.set({ notice: { room, title: "Claude's call is still open", text: byHand(e) } });
+    }
+  }
+
+  /** Leaves, with Claude when nobody stays, then says why, if it was not asked. */
   private async leave(line: Line, why: Omit<CallNotice, "room"> | null) {
     if (this.line !== line || line.over.signal.aborted) return;
     line.sound?.close();
@@ -249,17 +290,31 @@ export class RoomCall {
     const stillHere = setInterval(() => this.tell(line, { type: "mute", muted: true }), STILL_HERE);
     let failure: string | null = null;
     try {
-      await this.endClaude(line);
+      if (await this.isLast(line)) {
+        line.typing.abort();
+        await this.endClaude(line);
+      } else {
+        // Called for the others too: the command is typed to its end.
+        await line.calling;
+      }
     } catch (e) {
-      const what = e instanceof TerminalError ? e.message : "Its terminal does not answer.";
-      failure = `${what} To end its call, press Ctrl+X then H in its terminal.`;
+      failure = byHand(e);
     } finally {
       clearInterval(stillHere);
     }
     this.finish(line, failure ? { title: "You left the call, Claude did not", text: failure } : why);
   }
 
-  /** Has Claude leave with me: I am alone. */
+  /** Whether nobody stays with Claude. The daemon knows: others may arrive or
+   *  leave at the same time. */
+  private async isLast(line: Line): Promise<boolean> {
+    if (!this.state.current?.me) return false;
+    this.tell(line, { type: "leaving" });
+    await this.until(line, () => line.last !== null, ANSWERS);
+    return line.last ?? this.state.current?.call?.participants.length === 1;
+  }
+
+  /** Has Claude leave with me: I am the last one. */
   private async endClaude(line: Line) {
     const room = this.state.current!.room.id;
     await line.calling;
@@ -298,6 +353,7 @@ export class RoomCall {
   private finish(line: Line, notice: Omit<CallNotice, "room"> | null) {
     line.sound?.close();
     line.over.abort();
+    line.typing.abort();
     if (this.line !== line) return;
     this.line = null;
     const room = this.state.current!.room.id;

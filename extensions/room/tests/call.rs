@@ -11,6 +11,8 @@ use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
+use std::sync::atomic::{AtomicI16, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::{action, bare, ready, ready_on, socket, user, Pdo, Socket, REFUSED};
@@ -19,6 +21,7 @@ use pdo_ext_room::sound::machine::Machine;
 use pdo_extension_kit::axum::http::StatusCode;
 use pdo_extension_kit::serde_json::{self, json, Value};
 use pdo_extension_kit::{Extension, HostedState, ResourceKind, Verb};
+use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
 const FRAME_BYTES: usize = 1920;
@@ -184,11 +187,180 @@ impl Scene {
         self.open(actor, key, LOCALHOST).await.unwrap()
     }
 
+    /// `actor` joins the call, by a page that works.
+    async fn enter(&self, actor: &str) -> Someone {
+        let mut someone = Someone::at(self.call(actor).await);
+        let joined = someone.told(|m| m["type"] == "joined").await;
+        someone.me = joined["me"].as_str().unwrap().into();
+        someone
+    }
+
+    /// Whom Claude hears from now on, for a while.
+    async fn claude_hears(&self) -> i16 {
+        tokio::time::sleep(SETTLED).await;
+        std::fs::write(self.sound.folder.path().join("heard"), "").unwrap();
+        tokio::time::sleep(SETTLED).await;
+        let heard = self.sound.claude_heard();
+        assert!(!heard.is_empty());
+        voices(&heard)
+    }
+
     /// The Room, as `actor` reads it in the list.
     async fn listed(&self, actor: &str) -> Value {
         let (_, rooms) = self.pdo.get(&user(actor), "/v1/rooms").await;
         rooms[0].clone()
     }
+}
+
+/// The voices of the tests: each has a bit of its own in what is heard.
+const ANA: i16 = 1;
+const BOB: i16 = 2;
+const CHLOE: i16 = 4;
+const CLAUDE: i16 = 8;
+const LOUD: i16 = 1_000;
+
+/// What was on its way is heard.
+const SETTLED: Duration = Duration::from_millis(500);
+
+/// Whose voices are in `sound`.
+fn voices(sound: &[u8]) -> i16 {
+    let (samples, _) = sound.as_chunks();
+    let levels = samples.iter().map(|sample| i16::from_le_bytes(*sample));
+    levels.fold(0, |voices, level| {
+        assert_eq!(level % LOUD, 0, "not a sum of voices");
+        voices | level / LOUD
+    })
+}
+
+/// A Participant whose page sends its microphone and says what it hears; gone at
+/// once when it is dropped, as with a closed tab.
+struct Someone {
+    me: String,
+    voice: Arc<AtomicI16>,
+    heard: mpsc::UnboundedReceiver<Vec<u8>>,
+    texts: mpsc::UnboundedReceiver<Value>,
+    asked: mpsc::UnboundedSender<Value>,
+    /// How many times it was asked to call Claude.
+    called: Arc<AtomicUsize>,
+    page: tokio::task::JoinHandle<()>,
+}
+
+impl Someone {
+    fn at(mut socket: Socket) -> Self {
+        let voice = Arc::new(AtomicI16::new(0));
+        let (hears, heard) = mpsc::unbounded_channel();
+        let (tells, texts) = mpsc::unbounded_channel();
+        let (asked, mut asks) = mpsc::unbounded_channel::<Value>();
+        let says = voice.clone();
+        let called = Arc::new(AtomicUsize::new(0));
+        let calls = called.clone();
+        let page = tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_millis(20));
+            let mut frames = 0;
+            loop {
+                let answer = tokio::select! {
+                    _ = tick.tick() => {
+                        Message::Binary(frame(says.load(Ordering::Relaxed) * LOUD).into())
+                    }
+                    Some(ask) = asks.recv() => Message::Text(ask.to_string().into()),
+                    message = socket.next() => match message {
+                        Some(Ok(Message::Binary(frame))) => {
+                            let _ = hears.send(frame.to_vec());
+                            frames += 1;
+                            let heard = json!({ "type": "heard", "frames": frames });
+                            Message::Text(heard.to_string().into())
+                        }
+                        Some(Ok(Message::Text(text))) => {
+                            let text: Value = serde_json::from_str(&text).unwrap();
+                            let call = usize::from(text["type"] == "call_claude");
+                            calls.fetch_add(call, Ordering::Relaxed);
+                            let _ = tells.send(text);
+                            continue;
+                        }
+                        _ => return,
+                    },
+                };
+                if socket.send(answer).await.is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            me: String::new(),
+            voice,
+            heard,
+            texts,
+            asked,
+            called,
+            page,
+        }
+    }
+
+    fn speaks(&self, voice: i16) {
+        self.voice.store(voice, Ordering::Relaxed);
+    }
+
+    fn asks(&self, message: Value) {
+        self.asked.send(message).unwrap();
+    }
+
+    /// Whom it hears from now on, for a while.
+    async fn hears(&mut self) -> i16 {
+        tokio::time::sleep(SETTLED).await;
+        while self.heard.try_recv().is_ok() {}
+        tokio::time::sleep(SETTLED).await;
+        let mut sound = Vec::new();
+        while let Ok(frame) = self.heard.try_recv() {
+            sound.extend(frame);
+        }
+        voices(&sound)
+    }
+
+    /// The next text `wanted` takes, for ten seconds.
+    async fn told(&mut self, wanted: impl Fn(&Value) -> bool) -> Value {
+        let mut last = Value::Null;
+        let search = async {
+            while let Some(text) = self.texts.recv().await {
+                last = text;
+                if wanted(&last) {
+                    return true;
+                }
+            }
+            false
+        };
+        let found = tokio::time::timeout(Duration::from_secs(10), search).await;
+        assert_eq!(found, Ok(true), "the last one: {last}");
+        last
+    }
+
+    async fn claude_is(&mut self, state: &str) -> Value {
+        self.told(|message| message["call"]["claude"] == state)
+            .await
+    }
+
+    fn calls(&self) -> usize {
+        self.called.load(Ordering::Relaxed)
+    }
+
+    /// Hangs up; whether it is the last one.
+    async fn leaves(&mut self) -> bool {
+        self.asks(json!({ "type": "leaving" }));
+        let answer = self.told(|m| m["type"] == "leaving").await;
+        answer["last"].as_bool().unwrap()
+    }
+}
+
+impl Drop for Someone {
+    fn drop(&mut self) {
+        self.page.abort();
+    }
+}
+
+/// The names of the Participants a message gives, in order.
+fn names(message: &Value) -> Vec<&str> {
+    let participants = message["call"]["participants"].as_array();
+    let names = participants.into_iter().flatten();
+    names.map(|p| p["name"].as_str().unwrap()).collect()
 }
 
 /// The next text of `socket` that `wanted` takes, for ten seconds.
@@ -243,10 +415,10 @@ async fn a_participant_talks_to_claude_and_hears_it() {
     });
     assert_eq!(
         joined["call"],
-        json!({ "claude": "joining", "participants": [me] })
+        json!({ "claude": "joining", "paused_by": null, "participants": [me] })
     );
 
-    ask(&mut ana, json!({ "type": "calling" })).await;
+    told(&mut ana, |m| m["type"] == "call_claude").await;
     scene.claude_records(true);
     claude_is(&mut ana, "listening").await;
 
@@ -290,7 +462,7 @@ async fn the_page_hears_when_the_call_of_claude_ends_and_may_call_again() {
     scene.claude_records(false);
     claude_is(&mut ana, "ended").await;
 
-    ask(&mut ana, json!({ "type": "calling" })).await;
+    ask(&mut ana, json!({ "type": "call_claude" })).await;
     claude_is(&mut ana, "joining").await;
     // A mixer that shows the level of the microphone is not Claude.
     scene.recorded_by(&[std::process::id()]);
@@ -298,50 +470,269 @@ async fn the_page_hears_when_the_call_of_claude_ends_and_may_call_again() {
     assert_eq!(scene.listed("ana").await["call"]["claude"], "joining");
     ask(&mut ana, json!({ "type": "not_called" })).await;
     claude_is(&mut ana, "ended").await;
-    ask(&mut ana, json!({ "type": "calling" })).await;
+    ask(&mut ana, json!({ "type": "call_claude" })).await;
     scene.claude_records(true);
     claude_is(&mut ana, "listening").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn one_person_at_a_time_and_the_others_see_who() {
+async fn the_others_see_who_is_in_the_call() {
     let scene = scene().await;
     let mut pages = socket(scene.address, "bob", "/v1/events", &[])
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(scene.listed("bob").await["call"], Value::Null);
+    let listed = scene.listed("bob").await;
+    assert_eq!(listed["call"], Value::Null);
+    assert_eq!(listed["mine"], false);
+    assert_eq!(listed["launched_by"]["name"], "Ana Petit");
+
     let mut ana = scene.call("ana").await;
     told(&mut ana, |m| m["type"] == "joined").await;
-
     let seen = told(&mut pages, |m| m["type"] == "call").await;
     assert_eq!(seen["room"], *scene.room);
-    assert_eq!(seen["call"]["participants"][0]["name"], "Ana Petit");
+    assert_eq!(names(&seen), ["Ana Petit"]);
     assert_eq!(scene.listed("bob").await["call"], seen["call"]);
-
-    let refusal = |message: Value| message["message"].as_str().unwrap().to_string();
-    let mut bob = scene.call("bob").await;
-    let over = told(&mut bob, |m| m["type"] == "over").await;
-    assert_eq!(
-        refusal(over),
-        "Ana Petit is in the call. For now, one person at a time."
-    );
-    let closed = bob.next().await;
-    assert!(matches!(closed, Some(Ok(Message::Close(_)))), "{closed:?}");
-    let mut again = scene.call("ana").await;
-    let over = told(&mut again, |m| m["type"] == "over").await;
-    assert!(refusal(over).starts_with("You are already in this call"));
+    // The same person from two browsers, or two that PDO does not tell apart.
+    let _bob = scene.enter("bob").await;
+    let _other = scene.enter("bob").await;
+    told(&mut pages, |m| names(m) == ["Ana Petit", "bob", "bob"]).await;
 
     // The Close is answered: the browser counts no failure.
     ana.send(Message::Close(None)).await.unwrap();
     while !matches!(ana.next().await, Some(Ok(Message::Close(_)))) {}
-    told(&mut pages, |m| {
-        *m == json!({ "type": "call", "room": scene.room, "call": null })
-    })
-    .await;
-    let mut bob = scene.call("bob").await;
-    let joined = told(&mut bob, |m| m["type"] == "joined").await;
-    assert_eq!(joined["call"]["participants"][0]["name"], "bob");
+    told(&mut pages, |m| names(m) == ["bob", "bob"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn everyone_hears_the_others_and_claude_and_never_themselves() {
+    let scene = scene().await;
+    let mut ana = scene.enter("ana").await;
+    let mut bob = scene.enter("bob").await;
+    let mut chloe = scene.enter("chloe").await;
+    scene.claude_records(true);
+    ana.speaks(ANA);
+    bob.speaks(BOB);
+    scene.sound.claude_says(CLAUDE * LOUD);
+    let (by_ana, by_bob, by_chloe, by_claude) = tokio::join!(
+        ana.hears(),
+        bob.hears(),
+        chloe.hears(),
+        scene.claude_hears()
+    );
+    assert_eq!(by_ana, BOB | CLAUDE);
+    assert_eq!(by_bob, ANA | CLAUDE);
+    assert_eq!(by_chloe, ANA | BOB | CLAUDE);
+    assert_eq!(by_claude, ANA | BOB);
+
+    // Muted, for oneself only.
+    ana.asks(json!({ "type": "mute", "muted": true }));
+    chloe.speaks(CHLOE);
+    assert_eq!(
+        tokio::join!(bob.hears(), scene.claude_hears()),
+        (CHLOE | CLAUDE, BOB | CHLOE)
+    );
+    assert_eq!(ana.hears().await, BOB | CHLOE | CLAUDE);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_pause_claude_hears_nobody_and_the_others_still_talk() {
+    let scene = scene().await;
+    let mut ana = scene.enter("ana").await;
+    let mut bob = scene.enter("bob").await;
+    scene.claude_records(true);
+    ana.speaks(ANA);
+    assert_eq!(scene.claude_hears().await, ANA);
+    bob.asks(json!({ "type": "pause", "paused": true }));
+    let by = |m: &Value| m["call"]["paused_by"]["name"].clone();
+    ana.told(|m| by(m) == "bob").await;
+    bob.told(|m| by(m) == "bob").await;
+    assert_eq!(
+        scene.listed("rita").await["call"]["paused_by"]["name"],
+        "bob"
+    );
+    assert_eq!(tokio::join!(bob.hears(), scene.claude_hears()), (ANA, 0));
+
+    // Who comes sees it, and anyone ends it.
+    let mut chloe = Someone::at(scene.call("chloe").await);
+    let joined = chloe.told(|m| m["type"] == "joined").await;
+    assert_eq!(by(&joined), "bob");
+    ana.asks(json!({ "type": "pause", "paused": false }));
+    chloe.told(|m| m["call"]["paused_by"].is_null()).await;
+    assert_eq!(scene.claude_hears().await, ANA);
+
+    // Its own call over, or its sound gone, the others still talk.
+    scene.claude_records(false);
+    bob.claude_is("ended").await;
+    assert_eq!(bob.hears().await, ANA);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_participant_that_does_not_read_delays_nobody() {
+    let scene = scene().await;
+    let ana = scene.enter("ana").await;
+    let mut bob = scene.enter("bob").await;
+    let _stuck = scene.call("chloe").await;
+    bob.told(|m| names(m).len() == 3).await;
+    ana.speaks(ANA);
+    assert_eq!(bob.hears().await, ANA);
+    while bob.heard.try_recv().is_ok() {}
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let frames = std::iter::from_fn(|| bob.heard.try_recv().ok()).count();
+    assert!((85..=101).contains(&frames), "{frames} in two seconds");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_is_called_once_whoever_arrives_together() {
+    let scene = scene().await;
+    let sockets =
+        futures_util::future::join_all(["ana", "bob", "chloe", "dan"].map(|p| scene.call(p)));
+    let mut everyone: Vec<_> = sockets.await.into_iter().map(Someone::at).collect();
+    for someone in &mut everyone {
+        someone.told(|m| names(m).len() == 4).await;
+    }
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!(everyone.iter().map(Someone::calls).sum::<usize>(), 1);
+    scene.claude_records(true);
+    everyone[0].claude_is("listening").await;
+    scene.claude_records(false);
+    for someone in &mut everyone {
+        someone.claude_is("ended").await;
+    }
+
+    // They all want it back.
+    let before: Vec<_> = everyone.iter().map(Someone::calls).collect();
+    for someone in &everyone {
+        someone.asks(json!({ "type": "call_claude" }));
+    }
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!(everyone.iter().map(Someone::calls).sum::<usize>(), 2);
+    let mut again = everyone.iter_mut().zip(before);
+    let (caller, _) = again.find(|(p, before)| p.calls() > *before).unwrap();
+    caller.asks(json!({ "type": "not_called" }));
+    caller.claude_is("ended").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_first_one_is_asked_to_call_claude() {
+    let scene = scene().await;
+    let mut ana = scene.enter("ana").await;
+    let mut bob = scene.enter("bob").await;
+    ana.told(|m| m["type"] == "call_claude").await;
+    // Not his to say.
+    bob.asks(json!({ "type": "not_called" }));
+    tokio::time::sleep(SETTLED).await;
+    assert_eq!((ana.calls(), bob.calls()), (1, 0));
+    assert_eq!(scene.listed("ana").await["call"]["claude"], "joining");
+    // She closes her tab before: nobody waits for long.
+    drop(ana);
+    bob.claude_is("ended").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_last_one_ends_the_call_of_claude() {
+    let scene = scene().await;
+    let mut ana = scene.enter("ana").await;
+    let mut bob = scene.enter("bob").await;
+    scene.claude_records(true);
+    bob.claude_is("listening").await;
+    scene.sound.claude_says(CLAUDE * LOUD);
+
+    ana.speaks(ANA);
+    assert!(!ana.leaves().await);
+    assert_eq!(names(&bob.told(|m| names(m).len() == 1).await), ["bob"]);
+    assert_eq!(tokio::join!(ana.hears(), bob.hears()), (0, CLAUDE));
+    drop(ana);
+
+    // Two leave together: one of them is the last.
+    let mut chloe = scene.enter("chloe").await;
+    let (bob_ends, chloe_ends) = tokio::join!(bob.leaves(), chloe.leaves());
+    assert!(bob_ends != chloe_ends);
+    // Its page types, and sees Claude go; meanwhile, there is no call to join.
+    assert_eq!(scene.listed("ana").await["call"], Value::Null);
+    let mut last = if bob_ends { bob } else { chloe };
+    scene.claude_records(false);
+    last.claude_is("ended").await;
+    drop(last);
+
+    // Then the next call starts as the first one did.
+    let mut ana = scene.enter("ana").await;
+    ana.told(|m| m["type"] == "call_claude").await;
+    // Claude never came: nothing to end.
+    ana.asks(json!({ "type": "not_called" }));
+    ana.claude_is("ended").await;
+    assert!(!ana.leaves().await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn who_arrives_while_the_last_one_leaves_calls_claude_after() {
+    let scene = scene().await;
+    let mut ana = scene.enter("ana").await;
+    scene.claude_records(true);
+    ana.claude_is("listening").await;
+    assert!(ana.leaves().await);
+    let mut bob = scene.enter("bob").await;
+    scene.claude_records(false);
+    ana.claude_is("ended").await;
+    assert_eq!(bob.calls(), 0, "Claude is still being told");
+    drop(ana);
+    bob.told(|m| m["type"] == "call_claude").await;
+    assert_eq!(names(&scene.listed("bob").await), ["bob"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_call_of_claude_left_open_is_shown_and_joined() {
+    let scene = scene().await;
+    let mut pages = socket(scene.address, "bob", "/v1/events", &[])
+        .await
+        .unwrap();
+    let mut ana = scene.enter("ana").await;
+    scene.claude_records(true);
+    ana.speaks(ANA);
+    ana.asks(json!({ "type": "pause", "paused": true }));
+    ana.told(|m| m["call"]["claude"] == "listening" && !m["call"]["paused_by"].is_null())
+        .await;
+    drop(ana);
+    let left = json!({ "claude": "listening", "paused_by": null, "participants": [] });
+    told(&mut pages, |m| m["type"] == "call" && m["call"] == left).await;
+    assert_eq!(scene.listed("bob").await["call"], left);
+    // It hears nothing at all.
+    tokio::time::sleep(SETTLED).await;
+    assert!(!scene.sound.carries("heard") && !scene.sound.carries("said"));
+
+    let bob = scene.enter("bob").await;
+    bob.speaks(BOB);
+    assert_eq!(scene.claude_hears().await, BOB);
+    assert_eq!(bob.calls(), 0);
+    drop(bob);
+    told(&mut pages, |m| m["type"] == "call" && names(m).is_empty()).await;
+    scene.claude_records(false);
+    told(&mut pages, |m| m["type"] == "call" && m["call"].is_null()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_of_claude_left_open_is_found_when_room_starts() {
+    let scene = scene().await;
+    scene.claude_records(true);
+    let Scene {
+        sound, pdo, room, ..
+    } = scene;
+    let pdo = pdo.restart(sound.machine());
+    let address = pdo.serve().await;
+    let _pages = socket(address, "ana", "/v1/events", &[]).await.unwrap();
+    let found = async {
+        loop {
+            let (_, rooms) = pdo.get(&user("ana"), "/v1/rooms").await;
+            assert_eq!(rooms[0]["id"], *room);
+            if rooms[0]["call"]["claude"] == "listening" {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), found)
+        .await
+        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

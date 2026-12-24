@@ -1,17 +1,19 @@
 // The commands of my call, wherever it is shown: on my card in the list, in the
 // folded list, or in a bar on the other screens.
-import { Mic, MicOff, PhoneOff, RotateCcw } from "lucide-react";
+import { Bot, BotOff, Mic, MicOff, PhoneOff, RotateCcw } from "lucide-react";
 import { IconButton } from "@pdo/extension-ui";
 import type { RoomCall } from "./call";
+import { firstName } from "../model";
 import { useCall } from "./useCall";
 
 const HUNG_UP = "You hung up: Claude is being told.";
 
-/** My microphone, and Claude once its call is over. */
+/** My microphone, Claude on pause for everyone, and Claude once its call is over. */
 export function CallCommands({ call }: { call: RoomCall }) {
   const { current } = useCall(call);
   if (!current) return null;
   const leaving = current.phase === "leaving" ? HUNG_UP : undefined;
+  const pausedBy = current.call?.paused_by;
   return (
     <>
       <IconButton
@@ -20,6 +22,18 @@ export function CallCommands({ call }: { call: RoomCall }) {
         pressed={current.muted}
         disabledReason={leaving}
         onClick={() => call.mute(!current.muted)}
+      />
+      <IconButton
+        icon={pausedBy ? BotOff : Bot}
+        label={pausedBy ? "Resume Claude" : "Pause Claude"}
+        description={
+          pausedBy
+            ? `Paused by ${firstName(pausedBy)}, for the whole room: Claude hears nobody.`
+            : "For the whole room: Claude hears nobody, people still hear each other."
+        }
+        pressed={!!pausedBy}
+        disabledReason={leaving ?? (current.phase === "starting" ? "You are joining the call." : undefined)}
+        onClick={() => call.pauseClaude(!pausedBy)}
       />
       {current.call?.claude === "ended" && (
         <IconButton

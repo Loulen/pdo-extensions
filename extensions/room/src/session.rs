@@ -55,11 +55,13 @@ pub struct Room {
     pub voice_requests: VoiceRequests,
     /// The caller launched it: Claude works with its account and its rights.
     pub mine: bool,
+    /// Who did, when the core knows.
+    pub launched_by: Option<Person>,
     /// `None` once it ended: its sound ends with its session.
     pub sound: Option<Sound>,
     /// What Claude shows to everyone; `None` when it shows nothing.
     pub screen: Option<ScreenView>,
-    /// `None` when nobody is in a call there.
+    /// `None` when nobody is in a call there, Claude neither.
     pub call: Option<CallView>,
     pub refusals: Refusals,
 }
@@ -245,6 +247,8 @@ impl Rooms {
 
     /// Announces what changed in the files of the live Claude Codes. For the
     /// pages, each time they ask: only one does it in each second. Blocking.
+    /// The first time, also looks for the calls of Claude left open before Room
+    /// started.
     pub fn look_at_claude(&self) {
         let known = {
             let mut seen = self.seen();
@@ -255,6 +259,7 @@ impl Rooms {
             seen.1.clone()
         };
         for (id, before) in known {
+            self.calls.find_left_open(&id);
             let now = self.claude_now(&id);
             // One that ended meanwhile stays forgotten.
             if now != before && self.seen().1.get_mut(&id).map(|kept| *kept = now).is_some() {
@@ -572,6 +577,7 @@ impl Rooms {
                     .claude
                     .asks_for_trust(&session.id, Path::new(&session.cwd)),
             mine: session.started_by.as_ref() == Some(actor),
+            launched_by: session.started_by.as_ref().map(|by| self.person(by)),
             sound: live.then(|| self.sounds.state(&session.id)),
             screen: self.screens.view(&session.id),
             state: session.state,

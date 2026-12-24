@@ -4,21 +4,22 @@ import { MicOff } from "lucide-react";
 import { Avatar } from "@pdo/extension-ui";
 import type { Call } from "../api";
 import { cn } from "../cn";
-import { CLAUDE_IN_CALL } from "../model";
+import { claudeInCall } from "../model";
 
 const LINE = "flex h-[27px] w-full items-center gap-2 rounded pr-2 pl-[26px] text-left text-text-2";
-const TONE: Partial<Record<Call["claude"], string>> = { waiting: "text-st-await", ended: "text-st-failed" };
+const TONE = { awaiting: "text-st-await", failed: "text-st-failed" };
 
 /** `me`: my id there, when I am in it. */
 export default function Participants({ room, call, me, onClaude }: { room: string; call: Call; me: string | null; onClaude: () => void }) {
   const { claude } = call;
+  const { label, tone } = claudeInCall(call);
   return (
     <ul aria-label={`In the call of ${room}`} className="pb-1">
       <li>
         <button type="button" title="Show Claude's terminal" onClick={onClaude} className={cn(LINE, "hover:bg-hover")}>
-          <Avatar name="Claude" kind="agent" size={24} off={claude === "ended"} present={claude === "speaking"} />
-          <span className="flex-1 truncate">Claude</span>
-          <span className={cn("shrink-0 text-xs", TONE[claude] ?? "text-text-3")}>{CLAUDE_IN_CALL[claude]}</span>
+          <Avatar name="Claude" kind="agent" size={24} off={claude === "ended" || !!call.paused_by} present={claude === "speaking"} />
+          <span className="flex-1">Claude</span>
+          <span className={cn("truncate text-xs", tone ? TONE[tone] : "text-text-3")}>{label}</span>
         </button>
       </li>
       {call.participants.map((p) => (

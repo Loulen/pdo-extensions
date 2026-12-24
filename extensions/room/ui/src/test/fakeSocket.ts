@@ -8,6 +8,8 @@ export class FakeSocket implements ProbedSocket {
   sent: Record<string, unknown>[] = [];
   /** The binary ones. */
   bytes: Uint8Array[] = [];
+  /** Told each text one, parsed. */
+  onText: (message: Record<string, unknown>) => void = () => {};
   /** Told each binary message, as a terminal is. */
   onBytes: (bytes: Uint8Array) => void = () => {};
   closed = false;
@@ -24,6 +26,7 @@ export class FakeSocket implements ProbedSocket {
     if (this.state !== "ouvert") return false;
     if (typeof data === "string") {
       this.sent.push(JSON.parse(data));
+      this.onText(this.sent.at(-1)!);
     } else {
       const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data as ArrayBuffer);
       this.bytes.push(bytes);

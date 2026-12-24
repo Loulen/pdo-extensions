@@ -19,15 +19,30 @@ const VOICE: f64 = 350.0;
 /// How long a voice goes on between two words.
 const BREATH: Duration = Duration::from_millis(500);
 
-/// The frames received from a Participant, until Claude hears them.
+/// How long a Mélange too loud takes to come down, in samples (2 ms), and how
+/// much of its level it takes back in each frame: all of it in half a second at
+/// most.
+const ATTACK: usize = 96;
+const RELEASE: f32 = 0.04;
+
+/// The samples of a frame.
+pub type Frame = Vec<i16>;
+
+/// The frame of these bytes; `None` when they are not one.
+pub fn frame(bytes: &[u8]) -> Option<Frame> {
+    let (samples, _) = bytes.as_chunks();
+    (bytes.len() == FRAME_BYTES).then(|| samples.iter().map(|s| i16::from_le_bytes(*s)).collect())
+}
+
+/// The frames received from a voice, until they are heard.
 #[derive(Default)]
 pub struct Reserve {
-    frames: VecDeque<Vec<u8>>,
+    frames: VecDeque<Frame>,
     flowing: bool,
 }
 
 impl Reserve {
-    pub fn push(&mut self, frame: Vec<u8>) {
+    pub fn push(&mut self, frame: Frame) {
         self.frames.push_back(frame);
         if self.frames.len() > LATE {
             self.frames.drain(..LATE + 1 - RESERVE);
@@ -35,7 +50,7 @@ impl Reserve {
     }
 
     /// The next frame; `None` while the reserve fills.
-    pub fn take(&mut self) -> Option<Vec<u8>> {
+    pub fn take(&mut self) -> Option<Frame> {
         self.flowing = !self.frames.is_empty() && (self.flowing || self.frames.len() >= RESERVE);
         self.flowing.then(|| self.frames.pop_front()).flatten()
     }
@@ -53,7 +68,7 @@ pub struct Speech {
 }
 
 impl Speech {
-    pub fn hear(&mut self, frame: &[u8]) {
+    pub fn hear(&mut self, frame: &[i16]) {
         if level(frame) > VOICE {
             self.heard = Some(Instant::now());
         }
@@ -74,34 +89,81 @@ impl Speech {
     }
 }
 
-fn samples(frame: &[u8]) -> impl Iterator<Item = i16> + '_ {
-    let (samples, _) = frame.as_chunks();
-    samples.iter().map(|sample| i16::from_le_bytes(*sample))
+fn level(frame: &[i16]) -> f64 {
+    let power: f64 = frame.iter().map(|s| f64::from(*s).powi(2)).sum();
+    (power / frame.len().max(1) as f64).sqrt()
 }
 
-fn level(frame: &[u8]) -> f64 {
-    let power: f64 = samples(frame).map(|s| f64::from(s).powi(2)).sum();
-    (power / (frame.len() / 2).max(1) as f64).sqrt()
+/// Voices added up, before they are brought back to what a frame holds.
+#[derive(Clone)]
+pub struct Sum(Vec<i32>);
+
+impl Sum {
+    pub fn of<'a>(voices: impl IntoIterator<Item = &'a Frame>) -> Self {
+        let mut sum = Self(vec![0; FRAME_BYTES / 2]);
+        for voice in voices {
+            sum.add(voice, 1);
+        }
+        sum
+    }
+
+    pub fn with(mut self, voice: &Frame) -> Self {
+        self.add(voice, 1);
+        self
+    }
+
+    pub fn without(mut self, voice: &Frame) -> Self {
+        self.add(voice, -1);
+        self
+    }
+
+    fn add(&mut self, voice: &Frame, times: i32) {
+        for (sum, sample) in self.0.iter_mut().zip(voice) {
+            *sum += times * i32::from(*sample);
+        }
+    }
 }
 
-/// The sum of `voices`; silence without any.
-pub fn mix(voices: impl IntoIterator<Item = Vec<u8>>) -> Vec<u8> {
-    let mut voices = voices.into_iter();
-    let first = voices.next().unwrap_or_else(|| vec![0; FRAME_BYTES]);
-    voices.fold(first, |sum, voice| {
-        samples(&sum)
-            .zip(samples(&voice))
-            .flat_map(|(a, b)| a.saturating_add(b).to_le_bytes())
-            .collect()
-    })
+/// Brings a Mélange down when it is too loud for a frame, and back up slowly:
+/// cut at the top instead, voices that speak together would crackle.
+pub struct Limiter {
+    gain: f32,
+}
+
+impl Default for Limiter {
+    fn default() -> Self {
+        Self { gain: 1.0 }
+    }
+}
+
+impl Limiter {
+    /// The bytes of the frame `sum` makes; as it is, when it fits.
+    pub fn frame(&mut self, Sum(sum): &Sum) -> Vec<u8> {
+        let most = f32::from(i16::MAX);
+        let peak = sum.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0) as f32;
+        let from = self.gain;
+        self.gain = (from + RELEASE).min(1.0).min(most / peak.max(1.0));
+        let (to, over) = (self.gain, if self.gain < from { ATTACK } else { sum.len() });
+        let samples = sum.iter().enumerate().flat_map(|(at, sample)| {
+            let gain = from + (to - from) * ((at + 1) as f32 / over as f32).min(1.0);
+            // A cast keeps within the bounds: only the attack goes over them.
+            ((*sample as f32 * gain) as i16).to_le_bytes()
+        });
+        samples.collect()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn frame(value: i16) -> Vec<u8> {
-        value.to_le_bytes().repeat(FRAME_BYTES / 2)
+    fn frame(value: i16) -> Frame {
+        vec![value; FRAME_BYTES / 2]
+    }
+
+    /// The samples of what `limiter` makes of `voices`.
+    fn mixed(limiter: &mut Limiter, voices: &[Frame]) -> Frame {
+        super::frame(&limiter.frame(&Sum::of(voices))).unwrap()
     }
 
     #[test]
@@ -142,10 +204,49 @@ mod tests {
     }
 
     #[test]
-    fn voices_add_up_without_wrapping() {
-        assert_eq!(mix([]), frame(0));
-        assert_eq!(mix([frame(5)]), frame(5));
-        assert_eq!(mix([frame(5), frame(-7)]), frame(-2));
-        assert_eq!(mix([frame(30_000), frame(30_000)]), frame(i16::MAX));
+    fn voices_add_up_as_they_are_while_they_fit() {
+        let mut limiter = Limiter::default();
+        assert_eq!(mixed(&mut limiter, &[]), frame(0));
+        assert_eq!(mixed(&mut limiter, &[frame(i16::MAX)]), frame(i16::MAX));
+        assert_eq!(mixed(&mut limiter, &[frame(5), frame(-7)]), frame(-2));
+        let sum = Sum::of(&[frame(5), frame(-7)]);
+        let others = sum.without(&frame(5)).with(&frame(100));
+        assert_eq!(super::frame(&limiter.frame(&others)), Some(frame(93)));
+    }
+
+    /// Two loud voices keep their shape: brought down, not cut.
+    #[test]
+    fn voices_too_loud_together_are_not_cut() {
+        let wave = |at: usize| (at as f32 * std::f32::consts::TAU / 120.0).sin();
+        let loud: Frame = (0..960).map(|at| (wave(at) * 30_000.0) as i16).collect();
+        let mut limiter = Limiter::default();
+        let first = mixed(&mut limiter, &[loud.clone(), loud.clone()]);
+        let next = mixed(&mut limiter, &[loud.clone(), loud.clone()]);
+        for (at, heard) in first
+            .iter()
+            .enumerate()
+            .skip(ATTACK)
+            .chain(next.iter().enumerate())
+        {
+            let wanted = wave(at) * f32::from(i16::MAX);
+            assert!((f32::from(*heard) - wanted).abs() < 60.0, "{at}: {heard}");
+        }
+        // Back to itself once one is silent, little by little.
+        let after = mixed(&mut limiter, &[loud.clone()]);
+        assert!(after[30].abs() < 20_000);
+        for _ in 0..25 {
+            mixed(&mut limiter, &[loud.clone()]);
+        }
+        assert_eq!(mixed(&mut limiter, &[loud.clone()]), loud);
+    }
+
+    #[test]
+    fn only_20_ms_are_a_frame() {
+        assert_eq!(
+            super::frame(&[1, 0].repeat(FRAME_BYTES / 2)),
+            Some(frame(1))
+        );
+        assert_eq!(super::frame(&[]), None);
+        assert_eq!(super::frame(&[0; FRAME_BYTES + 2]), None);
     }
 }
