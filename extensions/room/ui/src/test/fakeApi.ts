@@ -1,6 +1,6 @@
 // Room's API in memory, with the rules of the daemon the page relies on: names
 // are unique, only a terminated Room is deleted.
-import { ApiError, type Api, type Harness, type Project, type Room } from "../api";
+import { ApiError, type Api, type Harness, type Project, type Room, type Sound } from "../api";
 import { FakeSocket } from "./fakeSocket";
 
 export const BLOCK = "harnesses:\n  claude-voice:\n    binary: claude\n";
@@ -32,6 +32,8 @@ export class FakeApi implements Api {
       project_name: project?.name ?? null,
       state: "running",
       first_question: false,
+      mine: true,
+      sound: extra.state === "ended" ? null : { state: "ready" },
       refusals: { terminate: null, relaunch: null, delete: null },
       ...extra,
     };
@@ -43,6 +45,9 @@ export class FakeApi implements Api {
     this.store = this.store.map((r) => (r.id === id ? { ...r, ...change } : r));
     return this.store.find((r) => r.id === id)!;
   }
+
+  /** What « Check again » finds. */
+  soundFound: Sound = { state: "ready" };
 
   private gesture(call: string) {
     this.calls.push(call);
@@ -62,18 +67,22 @@ export class FakeApi implements Api {
   };
   terminate = async (id: string) => {
     this.gesture(`terminate ${id}`);
-    return this.change(id, { state: "ended" });
+    return this.change(id, { state: "ended", sound: null });
   };
   relaunch = async (id: string) => {
     this.gesture(`relaunch ${id}`);
     const room = this.store.find((r) => r.id === id);
-    if (!room || !this.speechless.has(id)) return this.change(id, { state: "running" });
+    if (!room || !this.speechless.has(id)) return this.change(id, { state: "running", sound: { state: "ready" } });
     this.store = this.store.filter((r) => r.id !== id);
     return this.add(room.name, { id: `${id}-anew`, project_id: room.project_id, first_question: true });
   };
   remove = async (id: string) => {
     this.gesture(`remove ${id}`);
     this.store = this.store.filter((r) => r.id !== id);
+  };
+  checkSound = async (id: string) => {
+    this.gesture(`check sound ${id}`);
+    return this.change(id, { sound: this.soundFound });
   };
   openRefusal = async (projectId: string) => this.openRefusals[projectId] ?? null;
   harness = async () => this.harnessNow;

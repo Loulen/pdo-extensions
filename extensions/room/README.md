@@ -18,6 +18,8 @@ make build
 pdo ext install --file dist/room
 ```
 
+For the sound, it also takes Linux and [a few packages](#the-sound-of-a-room).
+
 **Room** appears in the top bar without a reload. Remove it with `pdo ext remove room`: its rooms
 are sessions of PDO, terminate and delete them first.
 
@@ -57,12 +59,41 @@ Each gesture is an operation of PDO on a session (`open`, `terminate`, `relaunch
 extension of rights decides, and a gesture you may not make is greyed with its reason. A live room
 counts in the limit of concurrent sessions.
 
+## The sound of a room
+
+Each live room has a virtual microphone (what Claude hears) and a virtual speaker (what Claude
+says). Two rooms never hear each other, and Claude does not hear itself. It works on Linux only.
+Install the packages of your machine (Debian and Ubuntu):
+
+| The machine that runs PDO | Command |
+| --- | --- |
+| A server, without sound | `sudo apt install pulseaudio libasound2-plugins` |
+| A PC with PipeWire (`systemctl --user is-active pipewire-pulse` says `active`) | `sudo apt install pulseaudio-utils libasound2-plugins` |
+
+> **On a PC with PipeWire, do not install `pulseaudio`**: on Ubuntu 24.04, it removes
+> `pipewire-alsa` and `pipewire-audio`, which your own sound goes through.
+
+- When something is missing, the page says which package and gives the command; **Check again** looks
+  at once. The room does not need a relaunch, and its terminal works meanwhile.
+- **On a PC with PipeWire**, a room adds two devices to your sound settings, « Room microphone » and
+  « Room speaker ». Your default output and input stay the same. On a machine with no output at
+  all, PipeWire makes « Room speaker » the default one while the room lives.
+- **Anywhere else**, each room runs a PulseAudio of its own, which only your user reaches. A
+  PulseAudio you already run is left alone.
+- The sound lives as long as the session: it stays when PDO restarts, and goes when you terminate the
+  room. A room launched before Room gave a sound gets one when it is relaunched.
+
 ## Develop
 
 The words are in [CONTEXT.md](CONTEXT.md). `src/session.rs` holds the rooms, `src/harness.rs` the
-harness, `src/http.rs` the API of the page (`/ext/room/v1`); `ui/` holds the page, with the list
-(`RoomList.tsx`), the centre (`SharedScreen.tsx`) and Claude's pane (`ClaudePane.tsx`) apart.
+harness, `src/sound/` the virtual microphone and speaker, `src/http.rs` the API of the page
+(`/ext/room/v1`); `ui/` holds the page, with the list (`RoomList.tsx`), the centre
+(`SharedScreen.tsx`) and Claude's pane (`ClaudePane.tsx`) apart.
 
 ```sh
 make lint && make test && make build
 ```
+
+The tests of the sound need `pulseaudio`, `libasound2-plugins` and `alsa-utils`; without them, those
+that hear real sound are skipped (never in CI). `ROOM_TEST_PIPEWIRE=1` also runs them on the PipeWire
+of the machine: use a container, they add and remove devices.

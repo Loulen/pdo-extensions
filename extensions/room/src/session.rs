@@ -3,9 +3,10 @@
 //! name is the key of its session, unique in the instance; its id is the
 //! session's, which its terminal is opened by.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use pdo_extension_kit::{
     Actor, Denied, Host, HostedConfig, HostedFolder, HostedRefusal, HostedSession, HostedState,
@@ -18,6 +19,8 @@ use crate::claude_config::ClaudeConfig;
 use crate::error::RoomError;
 use crate::harness::{self, Added, HarnessFile};
 use crate::prompt;
+use crate::sound::machine::Machine;
+use crate::sound::{Sound, Sounds};
 
 /// The longest name of a Room, in characters.
 pub const NAME_MAX: usize = 80;
@@ -40,6 +43,10 @@ pub struct Room {
     pub state: HostedState,
     /// Claude Code asks if its folder is trusted, before anything else.
     pub first_question: bool,
+    /// The caller launched it: Claude works with its account and its rights.
+    pub mine: bool,
+    /// `None` once it ended: its sound ends with its session.
+    pub sound: Option<Sound>,
     pub refusals: Refusals,
 }
 
@@ -80,24 +87,64 @@ pub enum Change {
     Room(Box<HostedSession>),
     /// The Harnais vocal was added.
     Harness,
+    /// The sound of the Room of this id changed.
+    Sound(String),
 }
 
 pub struct Rooms {
     host: Arc<dyn Host>,
     harness: HarnessFile,
     claude: ClaudeConfig,
+    sounds: Arc<Sounds>,
     changes: broadcast::Sender<Change>,
 }
 
 impl Rooms {
-    /// The Rooms of the PDO whose home folder is `home`.
-    pub fn new(host: Arc<dyn Host>, home: &Path) -> Self {
+    /// The Rooms of the PDO whose home folder is `home`; their sound is on
+    /// `machine`, and kept in the folder `sound`.
+    pub fn new(host: Arc<dyn Host>, home: &Path, machine: Machine, sound: PathBuf) -> Self {
+        let changes = broadcast::channel(CHANGES_KEPT).0;
+        let told = changes.clone();
         Self {
             host,
             harness: HarnessFile::under(home),
             claude: ClaudeConfig::under(home),
-            changes: broadcast::channel(CHANGES_KEPT).0,
+            sounds: Sounds::new(machine, sound, move |id| {
+                let _ = told.send(Change::Sound(id.to_string()));
+            }),
+            changes,
         }
+    }
+
+    /// When the extension starts: the live Rooms get their sound back, what the
+    /// others left is removed.
+    pub fn restore_sound(&self) {
+        self.sounds.restore();
+    }
+
+    /// Gives its sound to the session `id`, being launched: its variables.
+    pub fn give_sound(&self, id: &str) -> BTreeMap<String, String> {
+        self.sounds.give(id)
+    }
+
+    /// Removes, meanwhile, the sound of `session`, which ended.
+    pub fn remove_sound(&self, session: &HostedSession) {
+        let ended = chrono::DateTime::parse_from_rfc3339(&session.updated_at);
+        let ended = ended.ok().map(SystemTime::from);
+        let (sounds, id) = (self.sounds.clone(), session.id.clone());
+        std::thread::spawn(move || sounds.remove(&id, ended));
+    }
+
+    /// « Check again »: looks at the sound of a Room now, and sets up what can
+    /// be.
+    pub async fn check_sound(&self, actor: &Actor, id: &str) -> Result<Room, RoomError> {
+        let session = self.readable(actor, id)?;
+        if session.state.is_live() {
+            let (sounds, id) = (self.sounds.clone(), session.id.clone());
+            // It waits for the sound server. A panic leaves what was known.
+            let _ = tokio::task::spawn_blocking(move || sounds.look(&id)).await;
+        }
+        Ok(self.view(actor, session))
     }
 
     /// The Rooms `actor` may read, the newest first.
@@ -273,6 +320,7 @@ impl Rooms {
         match change {
             Change::Room(session) => self.may_read(actor, session),
             Change::Harness => true,
+            Change::Sound(id) => self.readable(actor, id).is_ok(),
         }
     }
 
@@ -292,6 +340,8 @@ impl Rooms {
                 && self
                     .claude
                     .asks_for_trust(&session.id, Path::new(&session.cwd)),
+            mine: session.started_by.as_ref() == Some(actor),
+            sound: (session.state.is_live()).then(|| self.sounds.state(&session.id)),
             state: session.state,
             id: session.id,
             name: session.key,

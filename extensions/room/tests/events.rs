@@ -94,3 +94,14 @@ async fn a_page_hears_of_the_rooms_it_may_read_and_of_the_harness() {
     let answer = tokio::time::timeout(Duration::from_secs(5), her.next()).await;
     assert!(matches!(answer.unwrap(), Some(Ok(Message::Close(_)))));
 }
+
+#[tokio::test]
+async fn a_page_hears_when_the_sound_of_a_room_is_known() {
+    let pdo = ready();
+    let [mut her] = connect(&pdo, ["ana"]).await;
+    // This core publishes nothing by itself: what she hears is the sound.
+    pdo.open(&user("ana"), "One", "p1").await;
+    assert_eq!(next(&mut her).await, json!({ "type": "rooms" }));
+    let (_, rooms) = pdo.get(&user("ana"), "/v1/rooms").await;
+    assert_eq!(rooms[0]["sound"]["state"], "missing");
+}

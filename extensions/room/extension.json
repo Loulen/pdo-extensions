@@ -6,7 +6,7 @@
   "ui": "room.js",
   "readme": "README.md",
   "contract": "1.0",
-  "hooks": ["on_event"],
+  "hooks": ["on_event", "session_env"],
   "adds": {
     "screens": ["Room"],
     "web_addresses": ["/ext/room/"]

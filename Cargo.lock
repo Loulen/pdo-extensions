@@ -874,7 +874,9 @@ dependencies = [
 name = "pdo-ext-room"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "futures-util",
+ "libc",
  "pdo-extension-kit",
  "serde",
  "serde_yaml",

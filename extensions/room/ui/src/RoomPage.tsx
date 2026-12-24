@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AudioLines, Copy, Plus, RotateCcw, Square, Trash2 } from "lucide-react";
 import { Button, ConfirmDialog, IconButton, copyToClipboard, toast, type PageShell } from "@pdo/extension-ui";
 import { httpApi, type Api, type Room } from "./api";
+import CallPanel from "./CallPanel";
 import ClaudePane from "./ClaudePane";
 import HarnessSetup from "./HarnessSetup";
 import { deepLink, groupRooms, isLive } from "./model";
@@ -13,6 +14,7 @@ import Notice from "./Notice";
 import { PanelRail, usePanelHotkeys, useStored } from "./panels";
 import RoomList, { type RoomGestures } from "./RoomList";
 import SharedScreen from "./SharedScreen";
+import SoundBanner from "./SoundBanner";
 import { useRooms } from "./useRooms";
 
 /** How often the open Room is read again while nothing tells what changes, in ms. */
@@ -93,6 +95,16 @@ export default function RoomPage({ context, navigate, shell, api = httpApi }: Ro
     await reload().catch(say);
     setCreating(null);
     show(opened.id);
+  };
+  const checkSound = async (id: string) => {
+    try {
+      const { sound } = await api.checkSound(id);
+      await reload();
+      if (sound?.state === "ready") toast("The sound is ready", "success");
+      else if (sound?.state === "missing") toast("The packages are still missing.", "warning");
+    } catch (e) {
+      say(e);
+    }
   };
   const remove = async (r: Room) => {
     await api.remove(r.id);
@@ -214,10 +226,17 @@ export default function RoomPage({ context, navigate, shell, api = httpApi }: Ro
           onSelect={show}
           onNew={(projectId) => setCreating({ project: projectId ?? room?.project_id ?? null })}
           onCollapse={toggleList}
-        />
+        >
+          {room && live && <CallPanel room={room} />}
+        </RoomList>
       )}
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col">{centre()}</main>
-      {room && live && <ClaudePane room={room} collapsed={!!claudeFolded} onToggle={toggleClaude} />}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {room?.sound && <SoundBanner key={room.id} sound={room.sound} onCheck={() => checkSound(room.id)} />}
+        <div className="flex min-h-0 min-w-0 flex-1">
+          <main className="flex min-h-0 min-w-0 flex-1 flex-col">{centre()}</main>
+          {room && live && <ClaudePane room={room} collapsed={!!claudeFolded} onToggle={toggleClaude} />}
+        </div>
+      </div>
       {creating && (
         <NewRoomDialog
           projects={projects}

@@ -19,6 +19,9 @@ async fn a_room_is_a_hosted_session_on_the_voice_harness_in_the_repository_of_it
     assert_eq!(room["project_id"], "p1");
     assert_eq!(room["project_name"], "Project p1");
     assert_eq!(room["state"], "running");
+    assert_eq!(room["mine"], true);
+    let (_, seen) = pdo.get(&user("bob"), "/v1/rooms").await;
+    assert_eq!(seen[0]["mine"], false);
 
     let session = pdo.host.hosted_session("Release planning").unwrap();
     assert_eq!(room["id"], session.id.as_str());

@@ -4,15 +4,19 @@
 //! - `session`: the Rooms, Sessions hébergées of the core;
 //! - `harness`: the Harnais vocal and « Add it »;
 //! - `prompt`: what Claude reads first;
+//! - `sound`: the virtual microphone and speaker of each Room;
 //! - `claude_config`: what Room reads of Claude Code's configuration;
+//! - `processes`: the processes of the sessions and of the sound;
 //! - `http`: the API and the page, `ui/`.
 
 pub mod claude_config;
 pub mod error;
 pub mod harness;
 pub mod http;
+mod processes;
 pub mod prompt;
 pub mod session;
+pub mod sound;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -21,10 +25,11 @@ use pdo_extension_kit::axum::Router;
 use pdo_extension_kit::serde_json::Value;
 use pdo_extension_kit::{
     extension, Extension, ExtensionContext, HostedSessionChanged, HostedSessionForgotten, Manifest,
-    UiContribution, UiContributions, UiLocation,
+    NodeEnv, SessionLaunch, UiContribution, UiContributions, UiLocation,
 };
 
 use session::{Change, Rooms};
+use sound::machine::Machine;
 
 /// The id of the extension: its routes are under `/ext/room`.
 pub const ID: &str = "room";
@@ -34,9 +39,25 @@ pub const NAME: &str = "Room";
 /// The major of React the page is built against (`ui/package.json`).
 const REACT_MAJOR: u32 = 19;
 
-#[derive(Default)]
 pub struct Room {
     rooms: http::Started,
+    machine: Machine,
+}
+
+impl Default for Room {
+    fn default() -> Self {
+        Self::on(Machine::here())
+    }
+}
+
+impl Room {
+    /// Room, its sound on `machine`.
+    pub fn on(machine: Machine) -> Self {
+        Self {
+            rooms: http::Started::default(),
+            machine,
+        }
+    }
 }
 
 /// The home folder of the PDO that gave `data_dir`,
@@ -52,18 +73,35 @@ impl Extension for Room {
     }
 
     fn start(&self, context: &ExtensionContext) {
-        let rooms = Rooms::new(context.host.clone(), home_of(&context.data_dir));
+        let home = home_of(&context.data_dir);
+        let sound = sound::folder_in(&context.data_dir);
+        let rooms = Rooms::new(context.host.clone(), home, self.machine.clone(), sound);
+        rooms.restore_sound();
         let _ = self.rooms.set(Arc::new(rooms));
     }
 
-    fn on_event(&self, event: &Value) {
-        let session = HostedSessionChanged::from_event(event)
-            .map(|changed| changed.session)
-            .or_else(|| HostedSessionForgotten::from_event(event).map(|gone| gone.session));
-        if let (Some(rooms), Some(session)) = (self.rooms.get(), session) {
-            if session.extension == ID {
-                rooms.announce(Change::Room(Box::new(session)));
+    /// A Room's session gets its sound; no other session does.
+    fn session_env(&self, launch: &SessionLaunch) -> NodeEnv {
+        match self.rooms.get() {
+            Some(rooms) if launch.session.extension.as_deref() == Some(ID) => {
+                rooms.give_sound(&launch.session.id)
             }
+            _ => NodeEnv::new(),
+        }
+    }
+
+    fn on_event(&self, event: &Value) {
+        let changed = HostedSessionChanged::from_event(event).map(|changed| changed.session);
+        let gone = HostedSessionForgotten::from_event(event).map(|gone| gone.session);
+        let forgotten = gone.is_some();
+        let (Some(rooms), Some(session)) = (self.rooms.get(), changed.or(gone)) else {
+            return;
+        };
+        if session.extension == ID {
+            if forgotten || !session.state.is_live() {
+                rooms.remove_sound(&session);
+            }
+            rooms.announce(Change::Room(Box::new(session)));
         }
     }
 

@@ -1,6 +1,6 @@
 // The left panel: the Rooms by Project, « + » on hovering a Project, ⋯ on a
 // Room.
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { AudioLines, ChevronDown, ChevronRight, Copy, MoreHorizontal, Plus, RotateCcw, Square, Trash2 } from "lucide-react";
 import { IconButton, Menu, type MenuEntry } from "@pdo/extension-ui";
 import type { Room } from "./api";
@@ -24,6 +24,8 @@ interface RoomListProps {
   onSelect: (id: string) => void;
   onNew: (projectId: string | null) => void;
   onCollapse: () => void;
+  /** What stays at the foot of the list. */
+  children?: ReactNode;
 }
 
 export default function RoomList(props: RoomListProps) {
@@ -34,6 +36,7 @@ export default function RoomList(props: RoomListProps) {
           <ProjectSection key={group.id} group={group} {...props} />
         ))}
       </div>
+      {props.children}
       <footer className="flex h-10 shrink-0 items-center justify-between border-t border-line px-2">
         <IconButton icon={Plus} label="New room" disabledReason={props.newRefusal()} onClick={() => props.onNew(null)} />
         <CollapseButton side="left" label="Hide the rooms" onCollapse={props.onCollapse} />

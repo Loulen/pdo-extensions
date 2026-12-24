@@ -5,6 +5,17 @@ import { openProbedSocket, type ProbedSocket } from "@pdo/extension-ui";
 /** What a refusal says when the extension of rights gave no sentence: the core's. */
 const GENERIC_REFUSAL = "You don't have the rights to do this.";
 
+/** Where the virtual microphone and speaker of a live Room stand. */
+export type Sound =
+  | { state: "starting" | "ready" }
+  /** Packages to install on the machine that runs PDO. */
+  | { state: "missing"; packages: string[]; command: string }
+  /** That machine does not run Linux. */
+  | { state: "unsupported" }
+  /** Its session was launched without one: a relaunch gives it. */
+  | { state: "not_given" }
+  | { state: "failed"; reason: string };
+
 export interface Room {
   /** Its session's: what its terminal is opened by. */
   id: string;
@@ -14,6 +25,10 @@ export interface Room {
   state: "starting" | "running" | "awaiting_user" | "ended";
   /** Claude Code asks if its folder is trusted, before anything else. */
   first_question: boolean;
+  /** I launched it: Claude works with my account and my rights. */
+  mine: boolean;
+  /** `null` once it is terminated. */
+  sound: Sound | null;
   /** Why I may not make each gesture; `null` when I may. */
   refusals: Record<"terminate" | "relaunch" | "delete", string | null>;
 }
@@ -49,6 +64,8 @@ export interface Api {
   /** Another Room, of the same name, when it had no conversation to go on with. */
   relaunch(id: string): Promise<Room>;
   remove(id: string): Promise<void>;
+  /** Looks at its sound again, and sets up what can be. */
+  checkSound(id: string): Promise<Room>;
   /** Why I may not open a Room in a Project; `null` when I may. */
   openRefusal(projectId: string): Promise<string | null>;
   harness(): Promise<Harness>;
@@ -86,6 +103,7 @@ export const httpApi: Api = {
   terminate: (id) => call(`${roomPath(id)}/terminate`, "POST"),
   relaunch: (id) => call(`${roomPath(id)}/relaunch`, "POST"),
   remove: (id) => call(roomPath(id), "DELETE"),
+  checkSound: (id) => call(`${roomPath(id)}/sound`, "POST"),
   openRefusal: async (projectId) =>
     (await call<{ open: string | null }>(`${BASE}/rights?project=${encodeURIComponent(projectId)}`)).open,
   harness: () => call(`${BASE}/harness`),

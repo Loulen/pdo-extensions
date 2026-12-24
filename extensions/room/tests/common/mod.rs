@@ -3,11 +3,13 @@
 //! hébergées in memory and checks the Operations the core checks.
 #![allow(dead_code)]
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
+use pdo_ext_room::sound::machine::Machine;
 use pdo_ext_room::Room;
 use pdo_extension_kit::axum::body::{to_bytes, Body};
 use pdo_extension_kit::axum::http::{header, Method, Request, StatusCode};
@@ -16,8 +18,8 @@ use pdo_extension_kit::serde_json::{self, json, Value};
 use pdo_extension_kit::{
     Actor, ActorDisplay, Attributes, Authorization, EndReason, EntityRef, Extension,
     ExtensionContext, ExtensionEvent, Host, HostedGesture, HostedRefusal, HostedSession,
-    HostedSessionChanged, HostedState, OpenSession, Operation, OperationApplied, ResourceKind,
-    Verb,
+    HostedSessionChanged, HostedState, NodeEnv, OpenSession, Operation, OperationApplied,
+    ResourceKind, SessionKind, SessionLaunch, SessionRef, Verb,
 };
 use tower::ServiceExt;
 
@@ -42,8 +44,12 @@ pub struct FakeHost {
     home: PathBuf,
     /// Claude Code is left before it writes the conversation.
     speechless: Mutex<bool>,
-    /// The Claude Code of the relaunched sessions: each ends with its input.
-    claudes: Mutex<Vec<Child>>,
+    /// The Claude Code of each session, by id: it ends with its input.
+    claudes: Mutex<HashMap<String, Child>>,
+    /// The extension, asked for the variables of each session launched.
+    room: Mutex<Weak<Room>>,
+    /// The variables of the sessions, by id.
+    variables: Mutex<HashMap<String, NodeEnv>>,
 }
 
 /// The sessions of every test have their own id: Room looks for their processes
@@ -85,17 +91,45 @@ impl FakeHost {
         folder.join(format!("{id}.jsonl"))
     }
 
-    /// Claude Code, as the Harnais vocal relaunches it.
-    fn resume(&self, id: &str) {
+    /// Claude Code, as the Harnais vocal launches it with `arguments`.
+    fn run_claude(&self, id: &str, arguments: &[&str]) {
         let claude = Command::new("sh")
-            .args(["-c", "read _", "claude", "--resume", id])
+            .args(["-c", "read _", "claude"])
+            .args(arguments)
             .env_remove("CLAUDE_CONFIG_DIR")
             .env("HOME", &self.home)
             .env("PDO_SESSION_ID", id)
             .stdin(Stdio::piped())
             .spawn()
             .unwrap();
-        self.claudes.lock().unwrap().push(claude);
+        self.claudes.lock().unwrap().insert(id.into(), claude);
+    }
+
+    fn end_claude(&self, id: &str) {
+        if let Some(mut claude) = self.claudes.lock().unwrap().remove(id) {
+            claude.kill().unwrap();
+            claude.wait().unwrap();
+        }
+    }
+
+    /// The variables the extension gave to the session `id`.
+    pub fn variables(&self, id: &str) -> NodeEnv {
+        self.variables.lock().unwrap()[id].clone()
+    }
+
+    /// The core asks the extension for its variables, then launches.
+    fn launch(&self, id: &str, key: &str) {
+        let session = SessionRef::new(id, SessionKind::Hosted).hosted_by("room", key);
+        let room = self.room.lock().unwrap().upgrade();
+        let given = room.map(|room| room.session_env(&SessionLaunch::new(session)));
+        let mut variables = self.variables.lock().unwrap();
+        variables.insert(id.to_string(), given.unwrap_or_default());
+    }
+
+    /// From now on, the sessions are launched without asking the extension: it
+    /// does not answer.
+    pub fn without_the_extension(&self) {
+        *self.room.lock().unwrap() = Weak::new();
     }
 
     pub fn applied_operations(&self) -> Vec<Operation> {
@@ -108,7 +142,14 @@ impl FakeHost {
         let session = self
             .change(key, |session| session.state = state)
             .expect("a session");
+        if !state.is_live() {
+            self.end_claude(&session.id);
+        }
         HostedSessionChanged::new(session).to_event()
+    }
+
+    pub fn hosted_session_of(&self, key: &str) -> HostedSession {
+        self.hosted_session(key).expect("a session")
     }
 
     fn change(&self, key: &str, change: impl FnOnce(&mut HostedSession)) -> Option<HostedSession> {
@@ -148,8 +189,10 @@ impl FakeHost {
                 "session cap reached (1/1 live sessions)",
             ));
         }
-        let mut sessions = self.sessions.lock().unwrap();
         let id = new_id();
+        self.launch(&id, &open.key);
+        self.run_claude(&id, &["--session-id", &id]);
+        let mut sessions = self.sessions.lock().unwrap();
         if !*self.speechless.lock().unwrap() {
             let transcript = self.transcript(&id);
             std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
@@ -219,7 +262,8 @@ impl Host for FakeHost {
     }
 
     fn terminate_session(&self, actor: &Actor, key: &str) -> HostedGesture {
-        answer(self.guarded(actor, key, "terminate").map(|_| {
+        answer(self.guarded(actor, key, "terminate").map(|session| {
+            self.end_claude(&session.id);
             self.change(key, |session| {
                 session.state = HostedState::Ended;
                 session.end_reason = Some(EndReason::Terminated);
@@ -233,7 +277,8 @@ impl Host for FakeHost {
             if session.state.is_live() {
                 return Err(HostedRefusal::new(409, "the session is not ended"));
             }
-            self.resume(&session.id);
+            self.launch(&session.id, key);
+            self.run_claude(&session.id, &["--resume", &session.id]);
             Ok(self
                 .change(key, |session| {
                     session.state = HostedState::Running;
@@ -265,24 +310,45 @@ pub fn user(id: &str) -> Actor {
 /// Room started on a fake core.
 pub struct Pdo {
     pub host: Arc<FakeHost>,
-    pub room: Room,
+    pub room: Arc<Room>,
     pub router: Router,
-    home: tempfile::TempDir,
+    home: Arc<tempfile::TempDir>,
+}
+
+/// A machine that has nothing for the sound: no test changes the devices of
+/// the one it runs on.
+pub fn bare() -> Machine {
+    Machine {
+        linux: true,
+        programs: Vec::new(),
+        libraries: Vec::new(),
+        server: "/nowhere/pulse/native".into(),
+    }
 }
 
 /// Room on a PDO whose harness file does not exist.
 pub fn pdo() -> Pdo {
+    pdo_on(bare())
+}
+
+fn pdo_on(machine: Machine) -> Pdo {
     let home = tempfile::tempdir().unwrap();
-    let data_dir = home.path().join(".pdo/extensions/room");
-    std::fs::create_dir_all(&data_dir).unwrap();
     let host = Arc::new(FakeHost {
         home: home.path().to_path_buf(),
         ..FakeHost::default()
     });
-    let room = Room::default();
+    start(host, Arc::new(home), machine)
+}
+
+/// The extension starts, on what `home` and `host` have already.
+fn start(host: Arc<FakeHost>, home: Arc<tempfile::TempDir>, machine: Machine) -> Pdo {
+    let data_dir = home.path().join(".pdo/extensions/room");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let room = Arc::new(Room::on(machine));
     // An installed extension gives its routes before it starts.
     let router = Router::new().nest("/ext/room", room.routes().unwrap());
     room.start(&ExtensionContext::new(data_dir).with_host(host.clone()));
+    *host.room.lock().unwrap() = Arc::downgrade(&room);
     Pdo {
         host,
         room,
@@ -293,7 +359,12 @@ pub fn pdo() -> Pdo {
 
 /// Room on a PDO that has the Harnais vocal, Claude Code trusting `/work`.
 pub fn ready() -> Pdo {
-    let pdo = pdo();
+    ready_on(bare())
+}
+
+/// The same, its sound on `machine`.
+pub fn ready_on(machine: Machine) -> Pdo {
+    let pdo = pdo_on(machine);
     std::fs::create_dir_all(pdo.harness_file().parent().unwrap()).unwrap();
     std::fs::write(
         pdo.harness_file(),
@@ -305,6 +376,17 @@ pub fn ready() -> Pdo {
 }
 
 impl Pdo {
+    /// PDO stops, then starts again.
+    pub fn restart(self, machine: Machine) -> Pdo {
+        let Pdo { host, home, .. } = self;
+        start(host, home, machine)
+    }
+
+    /// Where the sound of the session `id` is kept.
+    pub fn sound_folder(&self, id: &str) -> PathBuf {
+        self.home.path().join(".pdo/extensions/room/sound").join(id)
+    }
+
     pub fn harness_file(&self) -> PathBuf {
         self.home.path().join(".pdo/harnesses/descriptors.yaml")
     }

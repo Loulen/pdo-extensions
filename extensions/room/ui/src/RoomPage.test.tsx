@@ -1,8 +1,8 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { ApiError, type Room } from "./api";
+import { ApiError, type Room, type Sound } from "./api";
 import RoomPage from "./RoomPage";
 import { copied, toasts } from "./test/extensionUi";
 import { BLOCK, FakeApi } from "./test/fakeApi";
@@ -206,6 +206,88 @@ describe("a live room", () => {
     expect(terminate).toHaveAttribute("aria-disabled", "true");
     await user.click(terminate);
     expect(api.calls).toEqual([]);
+  });
+});
+
+describe("the sound of a room", () => {
+  const MISSING: Sound = {
+    state: "missing",
+    packages: ["pulseaudio", "libasound2-plugins"],
+    command: "sudo apt install pulseaudio libasound2-plugins",
+  };
+  const banner = () => screen.queryByText(/^No sound/)?.closest("[role]");
+  const callButton = () => screen.getByRole("button", { name: "Call" });
+
+  it("says nothing when it is ready, or about to be", async () => {
+    const api = new FakeApi();
+    const room = api.add("Release planning", { sound: { state: "starting" } });
+    await open(api, room);
+    expect(banner()).toBeUndefined();
+    api.change(room.id, { sound: { state: "ready" } });
+    act(() => api.socket.deliver({ type: "rooms" }));
+    await waitFor(() => expect(api.reads).toBeGreaterThan(1));
+    expect(banner()).toBeUndefined();
+  });
+
+  it("names the missing packages, copies the command and checks again, the terminal still there", async () => {
+    const api = new FakeApi();
+    const room = api.add("Release planning", { sound: MISSING });
+    await open(api, room);
+    expect(banner()).toHaveTextContent("No sound: two packages are missing on the machine that runs PDO");
+    expect(banner()).toHaveTextContent("sudo apt install pulseaudio libasound2-plugins. Until then, work with Claude in the terminal.");
+    expect(terminal()).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Copy command" }));
+    expect(copied).toEqual([MISSING.command]);
+
+    api.soundFound = { state: "missing", packages: ["libasound2-plugins"], command: "sudo apt install libasound2-plugins" };
+    await user.click(screen.getByRole("button", { name: "Check again" }));
+    expect(await screen.findByText("No sound: a package is missing on the machine that runs PDO")).toBeInTheDocument();
+    expect(toasts.at(-1)?.text).toBe("The packages are still missing.");
+
+    api.soundFound = { state: "ready" };
+    await user.click(screen.getByRole("button", { name: "Check again" }));
+    await waitFor(() => expect(banner()).toBeUndefined());
+  });
+
+  it("has nothing to check where a new check changes nothing", async () => {
+    for (const [sound, title] of [
+      [{ state: "unsupported" }, "No sound on this machine: Room needs Linux"],
+      [{ state: "not_given" }, "No sound: this room was launched without it"],
+    ] as [Sound, string][]) {
+      const api = new FakeApi();
+      await open(api, api.add("Release planning", { sound }));
+      expect(screen.getByText(title)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Check again" })).not.toBeInTheDocument();
+      cleanup();
+    }
+  });
+
+  it("says why it did not start, and lets try again", async () => {
+    const api = new FakeApi();
+    await open(api, api.add("Release planning", { sound: { state: "failed", reason: "PulseAudio did not start: no space." } }));
+    expect(banner()).toHaveTextContent("PulseAudio did not start: no space.");
+    expect(screen.queryByRole("button", { name: "Copy command" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled();
+  });
+
+  it("greys Call with the reason", async () => {
+    const api = new FakeApi();
+    const room = api.add("Release planning", { sound: MISSING });
+    await open(api, room);
+    expect(callButton()).toHaveAttribute("aria-disabled", "true");
+    await user.hover(callButton());
+    expect(screen.getByRole("tooltip")).toHaveTextContent("No sound: two packages are missing on the machine that runs PDO.");
+    expect(within(list()).getByRole("region", { name: "Call" })).toHaveTextContent("through your Claude account");
+    api.change(room.id, { mine: false });
+    act(() => api.socket.deliver({ type: "rooms" }));
+    await waitFor(() => expect(within(list()).getByRole("region", { name: "Call" })).toHaveTextContent("the person who launched this room"));
+  });
+
+  it("offers no call in a terminated room", async () => {
+    const api = new FakeApi();
+    await open(api, api.add("Release planning", { state: "ended" }));
+    expect(screen.queryByRole("button", { name: "Call" })).not.toBeInTheDocument();
+    expect(banner()).toBeUndefined();
   });
 });
 

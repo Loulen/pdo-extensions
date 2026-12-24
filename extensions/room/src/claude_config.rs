@@ -17,6 +17,8 @@ use std::sync::Mutex;
 
 use pdo_extension_kit::serde_json::{self, Value};
 
+use crate::processes;
+
 pub struct ClaudeConfig {
     /// The home folder of the sessions whose environment cannot be read.
     home: PathBuf,
@@ -65,7 +67,7 @@ impl ClaudeConfig {
     /// written; `None` while nothing tells.
     pub fn resumes_a_conversation(&self, id: &str) -> Option<bool> {
         let (process, conversation) =
-            processes_of(id).find_map(|p| resumed(&p.folder).map(|c| (p, c)))?;
+            processes::of_session(id).find_map(|p| resumed(&p.folder).map(|c| (p, c)))?;
         let folder = variable(&process.environment, "CLAUDE_CONFIG_DIR").unwrap_or_else(|| {
             let home = variable(&process.environment, "HOME");
             home.unwrap_or_else(|| self.home.clone()).join(".claude")
@@ -119,36 +121,10 @@ fn resumed(folder: &Path) -> Option<String> {
 
 /// The environment of the session `id`; empty when no process has it.
 fn environment_of(id: &str) -> Vec<u8> {
-    processes_of(id)
+    processes::of_session(id)
         .next()
         .map(|process| process.environment)
         .unwrap_or_default()
-}
-
-struct Process {
-    /// Its folder in `/proc`.
-    folder: PathBuf,
-    environment: Vec<u8>,
-}
-
-/// The processes of the session `id`: those of this user that carry its
-/// `PDO_SESSION_ID`. None off Linux.
-fn processes_of(id: &str) -> impl Iterator<Item = Process> {
-    let wanted = format!("PDO_SESSION_ID={id}").into_bytes();
-    std::fs::read_dir("/proc")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| entry.file_name().as_encoded_bytes()[0].is_ascii_digit())
-        .filter_map(|entry| {
-            let folder = entry.path();
-            let environment = std::fs::read(folder.join("environ")).ok()?;
-            Some(Process {
-                folder,
-                environment,
-            })
-        })
-        .filter(move |process| process.environment.split(|b| *b == 0).any(|v| v == wanted))
 }
 
 /// The folder the variable `name` of `environment` names, if it is set.

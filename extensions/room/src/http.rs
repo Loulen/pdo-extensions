@@ -5,6 +5,7 @@
 //! - `POST /v1/rooms/{id}/terminate`, `POST /v1/rooms/{id}/relaunch`,
 //!   `DELETE /v1/rooms/{id}`; a Room without a conversation to go on with is
 //!   relaunched as another one of the same name, with another id;
+//! - `POST /v1/rooms/{id}/sound`: looks at its sound again (« Check again »);
 //! - `GET /v1/rights?project=<id>`: `{"open": <why it is refused, or null>}`;
 //! - `GET /v1/harness`, `POST /v1/harness` (« Add it »);
 //! - `GET /v1/events`, a WebSocket: `{"type": "rooms"}`, `{"type": "harness"}`,
@@ -46,6 +47,7 @@ pub fn router(rooms: Started) -> Router {
         .route("/v1/rooms/{id}", delete(remove))
         .route("/v1/rooms/{id}/terminate", post(terminate))
         .route("/v1/rooms/{id}/relaunch", post(relaunch))
+        .route("/v1/rooms/{id}/sound", post(check_sound))
         .route("/v1/rights", get(rights))
         .route("/v1/harness", get(harness).post(add_harness))
         .route("/v1/events", get(events))
@@ -122,6 +124,10 @@ async fn relaunch(call: Call, Path(id): Path<String>) -> Result<Json<Room>, Room
     call.rooms.relaunch(&call.actor, &id).await.map(Json)
 }
 
+async fn check_sound(call: Call, Path(id): Path<String>) -> Result<Json<Room>, RoomError> {
+    call.rooms.check_sound(&call.actor, &id).await.map(Json)
+}
+
 async fn remove(call: Call, Path(id): Path<String>) -> Result<StatusCode, RoomError> {
     call.rooms.delete(&call.actor, &id).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -156,7 +162,7 @@ async fn follow(mut socket: WebSocket, call: Call) {
             change = changes.recv() => {
                 let kind = match change {
                     Ok(change) if !call.rooms.may_hear(&call.actor, &change) => continue,
-                    Ok(Change::Room(_)) => "rooms",
+                    Ok(Change::Room(_) | Change::Sound(_)) => "rooms",
                     Ok(Change::Harness) => "harness",
                     Err(RecvError::Lagged(_)) => "resync",
                     Err(RecvError::Closed) => break,

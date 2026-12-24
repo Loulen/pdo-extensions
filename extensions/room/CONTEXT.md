@@ -34,6 +34,11 @@ L'état, commun à toute la Room, où Claude n'entend plus personne pendant que 
 continuent de s'entendre. À distinguer du micro coupé, que chaque Participant règle pour lui.
 _Éviter_ : mute (ambigu entre les deux)
 
+**Micro virtuel**, **Haut-parleur virtuel** :
+Les deux périphériques de son propres à une Room, sans matériel : Claude entend le premier et parle
+dans le second. Ils vivent aussi longtemps que la session.
+_Éviter_ : micro tout court (celui d'un Participant, dans son navigateur), carte son
+
 **Harnais vocal** :
 Le harnais `claude-voice`, déclaré sur l'instance pour les seules Rooms : Claude Code avec l'appel
 vocal disponible et les approbations demandées à l'écran.

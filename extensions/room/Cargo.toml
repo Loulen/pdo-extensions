@@ -30,6 +30,10 @@ serde_yaml.workspace = true
 # The page's event socket.
 tokio = { version = "1", features = ["sync", "macros", "time"] }
 futures-util.workspace = true
+# When a session ended, as the core writes it.
+chrono.workspace = true
+# The signals that stop a private sound server.
+libc = "0.2"
 
 [dev-dependencies]
 tokio.workspace = true
