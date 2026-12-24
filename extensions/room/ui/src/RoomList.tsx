@@ -103,25 +103,28 @@ function RoomRow({ room, selected, gestures, onSelect }: { room: Room; selected:
         <span className="flex-1 truncate">{room.name}</span>
         {!live && <span className="shrink-0 text-xs group-focus-within/room:opacity-0 group-hover/room:opacity-0">Terminated</span>}
       </button>
-      <Menu
-        label={`Actions for ${room.name}`}
-        entries={entries}
-        trigger={({ open, toggle }) => (
-          <button
-            type="button"
-            aria-label={`Actions for ${room.name}`}
-            aria-haspopup="menu"
-            aria-expanded={open}
-            onClick={toggle}
-            className={cn(
-              "absolute top-1 right-1 grid h-5 w-5 place-items-center rounded text-text-3 group-hover/room:opacity-100 hover:bg-hover hover:text-text focus-visible:opacity-100",
-              !open && "opacity-0",
-            )}
-          >
-            <MoreHorizontal size={12} aria-hidden />
-          </button>
-        )}
-      />
+      {/* `Menu` wraps its button in a box of its own: the place is given around it. */}
+      <div className="absolute inset-y-0 right-1 flex items-center">
+        <Menu
+          label={`Actions for ${room.name}`}
+          entries={entries}
+          trigger={({ open, toggle }) => (
+            <button
+              type="button"
+              aria-label={`Actions for ${room.name}`}
+              aria-haspopup="menu"
+              aria-expanded={open}
+              onClick={toggle}
+              className={cn(
+                "grid h-5 w-5 place-items-center rounded text-text-3 group-hover/room:opacity-100 hover:bg-hover hover:text-text focus-visible:opacity-100",
+                !open && "opacity-0",
+              )}
+            >
+              <MoreHorizontal size={12} aria-hidden />
+            </button>
+          )}
+        />
+      </div>
     </li>
   );
 }

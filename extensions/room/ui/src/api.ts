@@ -46,6 +46,7 @@ export interface Api {
   rooms(): Promise<Room[]>;
   open(name: string, projectId: string): Promise<Room>;
   terminate(id: string): Promise<Room>;
+  /** Another Room, of the same name, when it had no conversation to go on with. */
   relaunch(id: string): Promise<Room>;
   remove(id: string): Promise<void>;
   /** Why I may not open a Room in a Project; `null` when I may. */

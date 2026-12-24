@@ -4,6 +4,8 @@
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use pdo_ext_room::Room;
@@ -36,6 +38,20 @@ pub struct FakeHost {
     forbidden: Mutex<Vec<Forbidden>>,
     full: Mutex<bool>,
     applied: Mutex<Vec<OperationApplied>>,
+    /// The home folder of the sessions.
+    home: PathBuf,
+    /// Claude Code is left before it writes the conversation.
+    speechless: Mutex<bool>,
+    /// The Claude Code of the relaunched sessions: each ends with its input.
+    claudes: Mutex<Vec<Child>>,
+}
+
+/// The sessions of every test have their own id: Room looks for their processes
+/// in the whole machine.
+fn new_id() -> String {
+    static LAST: AtomicUsize = AtomicUsize::new(0);
+    let n = LAST.fetch_add(1, Ordering::Relaxed);
+    format!("pdo-hosted-test-{}-{n}", std::process::id())
 }
 
 pub fn action(name: &str) -> Verb {
@@ -55,6 +71,31 @@ impl FakeHost {
     /// The Cap de sessions concurrentes is reached.
     pub fn fill_the_cap(&self) {
         *self.full.lock().unwrap() = true;
+    }
+
+    /// The sessions opened from now on end on Claude Code's first question, or
+    /// do not.
+    pub fn speechless(&self, speechless: bool) {
+        *self.speechless.lock().unwrap() = speechless;
+    }
+
+    /// Where Claude Code writes the conversation of the session `id`.
+    fn transcript(&self, id: &str) -> PathBuf {
+        let folder = self.home.join(".claude/projects/-work-repo");
+        folder.join(format!("{id}.jsonl"))
+    }
+
+    /// Claude Code, as the Harnais vocal relaunches it.
+    fn resume(&self, id: &str) {
+        let claude = Command::new("sh")
+            .args(["-c", "read _", "claude", "--resume", id])
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env("HOME", &self.home)
+            .env("PDO_SESSION_ID", id)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        self.claudes.lock().unwrap().push(claude);
     }
 
     pub fn applied_operations(&self) -> Vec<Operation> {
@@ -108,7 +149,12 @@ impl FakeHost {
             ));
         }
         let mut sessions = self.sessions.lock().unwrap();
-        let id = format!("pdo-hosted-{}", sessions.len() + 1);
+        let id = new_id();
+        if !*self.speechless.lock().unwrap() {
+            let transcript = self.transcript(&id);
+            std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+            std::fs::write(transcript, "{}\n").unwrap();
+        }
         let mut session = HostedSession::new(id, "room", open.key, open.kind, "/work/repo");
         session.config = open.config;
         session.folder = open.folder;
@@ -187,6 +233,7 @@ impl Host for FakeHost {
             if session.state.is_live() {
                 return Err(HostedRefusal::new(409, "the session is not ended"));
             }
+            self.resume(&session.id);
             Ok(self
                 .change(key, |session| {
                     session.state = HostedState::Running;
@@ -228,7 +275,10 @@ pub fn pdo() -> Pdo {
     let home = tempfile::tempdir().unwrap();
     let data_dir = home.path().join(".pdo/extensions/room");
     std::fs::create_dir_all(&data_dir).unwrap();
-    let host = Arc::new(FakeHost::default());
+    let host = Arc::new(FakeHost {
+        home: home.path().to_path_buf(),
+        ..FakeHost::default()
+    });
     let room = Room::default();
     // An installed extension gives its routes before it starts.
     let router = Router::new().nest("/ext/room", room.routes().unwrap());

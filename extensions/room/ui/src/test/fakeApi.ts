@@ -18,6 +18,8 @@ export class FakeApi implements Api {
   /** The next gesture fails with it. */
   failure: Error | null = null;
   socket = new FakeSocket("/ext/room/v1/events");
+  /** The Rooms that ended before Claude had a conversation to go on with. */
+  speechless = new Set<string>();
   reads = 0;
   calls: string[] = [];
 
@@ -64,7 +66,10 @@ export class FakeApi implements Api {
   };
   relaunch = async (id: string) => {
     this.gesture(`relaunch ${id}`);
-    return this.change(id, { state: "running" });
+    const room = this.store.find((r) => r.id === id);
+    if (!room || !this.speechless.has(id)) return this.change(id, { state: "running" });
+    this.store = this.store.filter((r) => r.id !== id);
+    return this.add(room.name, { id: `${id}-anew`, project_id: room.project_id, first_question: true });
   };
   remove = async (id: string) => {
     this.gesture(`remove ${id}`);

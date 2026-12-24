@@ -84,6 +84,59 @@ async fn a_room_is_terminated_relaunched_then_deleted() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+/// Its relaunch would end at once, each time: Claude Code finds no conversation.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_room_that_ended_on_the_first_question_is_opened_anew_when_relaunched() {
+    let pdo = ready();
+    let ana = user("ana");
+    pdo.host.speechless(true);
+    let (_, room) = pdo.open(&ana, "Sandbox spike", "p1").await;
+    let before = pdo.host.hosted_session("Sandbox spike").unwrap();
+    pdo.host.set_state("Sandbox spike", HostedState::Ended);
+
+    pdo.host.speechless(false);
+    let path = |room: &Value| format!("/v1/rooms/{}", room["id"].as_str().unwrap());
+    let relaunch = format!("{}/relaunch", path(&room));
+    let (status, anew) = pdo.post(&ana, &relaunch).await;
+    assert_eq!(status, StatusCode::OK, "{anew}");
+    assert_eq!(anew["state"], "running");
+    assert_ne!(anew["id"], room["id"], "another session");
+    assert_eq!(pdo.names(&ana).await, ["Sandbox spike"], "only one Room");
+    let after = pdo.host.hosted_session("Sandbox spike").unwrap();
+    assert_eq!(
+        (after.config, after.folder, after.project),
+        (before.config, before.folder, before.project),
+        "the same Room otherwise"
+    );
+
+    // It has a conversation now: it goes on with it.
+    pdo.host.set_state("Sandbox spike", HostedState::Ended);
+    let (_, again) = pdo.post(&ana, &format!("{}/relaunch", path(&anew))).await;
+    assert_eq!(again["id"], anew["id"]);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_room_without_a_conversation_is_not_lost_when_i_may_not_open_it_anew() {
+    let pdo = ready();
+    let ana = user("ana");
+    pdo.host.speechless(true);
+    let (_, room) = pdo.open(&ana, "Sandbox spike", "p1").await;
+    for verb in ["terminate", "forget", "open"] {
+        let bob = user(&format!("bob, without {verb}"));
+        pdo.host
+            .forbid(&bob, ResourceKind::Session, action(verb), None);
+        pdo.host.set_state("Sandbox spike", HostedState::Ended);
+        let relaunch = format!("/v1/rooms/{}/relaunch", room["id"].as_str().unwrap());
+        let (status, error) = pdo.post(&bob, &relaunch).await;
+        assert_eq!(status, StatusCode::CONFLICT, "without {verb}");
+        assert_eq!(error["error"], "no_conversation");
+        let kept = pdo.host.hosted_session("Sandbox spike").unwrap();
+        assert_eq!(room["id"], kept.id.as_str());
+    }
+}
+
 #[tokio::test]
 async fn the_newest_room_comes_first() {
     let pdo = ready();

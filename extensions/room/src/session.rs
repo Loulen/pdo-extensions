@@ -5,6 +5,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use pdo_extension_kit::{
     Actor, Denied, Host, HostedConfig, HostedFolder, HostedRefusal, HostedSession, HostedState,
@@ -23,6 +24,11 @@ pub const NAME_MAX: usize = 80;
 
 /// How many changes a slow socket may miss before it reads the list again.
 const CHANGES_KEPT: usize = 64;
+
+/// How long a relaunch waits to see which conversation Claude Code resumes, and
+/// how often it looks.
+const RESUME_WAIT: Duration = Duration::from_secs(3);
+const RESUME_LOOK: Duration = Duration::from_millis(50);
 
 /// A Room, as the page reads it.
 #[derive(Debug, Clone, Serialize)]
@@ -142,12 +148,74 @@ impl Rooms {
         Ok(self.view(actor, session))
     }
 
-    /// Goes on with the conversation of a terminated Room.
+    /// Goes on with the conversation of a terminated Room. One that has none
+    /// (it ended on Claude Code's first question) would end at once, each time:
+    /// it is opened anew instead, under the same name and another id.
     pub async fn relaunch(&self, actor: &Actor, id: &str) -> Result<Room, RoomError> {
         let key = self.readable(actor, id)?.key;
         self.needs_harness()?;
         let session = self.host.relaunch_session(actor, &key).await?;
+        if self.resumes_nothing(&session).await {
+            return self.start_anew(actor, session).await;
+        }
         Ok(self.view(actor, session))
+    }
+
+    /// Whether `session`, just relaunched, resumes a conversation that was
+    /// never written. `false` when nothing tells in time: a conversation is
+    /// never dropped on a doubt.
+    async fn resumes_nothing(&self, session: &HostedSession) -> bool {
+        if !cfg!(target_os = "linux") {
+            return false;
+        }
+        let looks = RESUME_WAIT.as_millis() / RESUME_LOOK.as_millis();
+        for _ in 0..looks {
+            if let Some(written) = self.claude.resumes_a_conversation(&session.id) {
+                return !written;
+            }
+            let now = self.host.hosted_session(&session.key);
+            if !now.is_some_and(|now| now.state.is_live()) {
+                return false;
+            }
+            tokio::time::sleep(RESUME_LOOK).await;
+        }
+        false
+    }
+
+    /// Opens the Room of `session` again, without its past.
+    async fn start_anew(&self, actor: &Actor, session: HostedSession) -> Result<Room, RoomError> {
+        let mut opening = Operation::new(ResourceKind::Session, action_verb("open"));
+        if let Some(project) = &session.project {
+            opening = opening.in_projects([project]);
+        }
+        // All of them first: half done, the Room would be lost.
+        let allowed = [
+            on(&session, action_verb("terminate")),
+            on(&session, action_verb("forget")),
+            opening,
+        ]
+        .into_iter()
+        .all(|operation| self.check(actor, operation).is_ok());
+        if !allowed {
+            return Err(RoomError::NoConversation);
+        }
+        self.host.terminate_session(actor, &session.key).await?;
+        self.host.forget_session(actor, &session.key).await?;
+        let mut open = OpenSession::agent(&session.key)
+            .with_config(session.config)
+            .in_folder(session.folder);
+        open.project = session.project;
+        match self.host.open_session(actor, open).await {
+            Ok(session) => Ok(self.view(actor, session)),
+            // The Room is gone, its slot taken in the meantime: said as such.
+            Err(mut refusal) => {
+                refusal.message = format!(
+                    "this room had no conversation to go on with, and a new one could not be opened: {}",
+                    refusal.message
+                );
+                Err(refusal.into())
+            }
+        }
     }
 
     /// Deletes a terminated Room.

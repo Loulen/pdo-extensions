@@ -24,8 +24,8 @@ export default function ClaudePane({ room, collapsed, onToggle }: { room: Room; 
         <span className="flex-1" />
         <CollapseButton side="right" label="Hide Claude" onCollapse={onToggle} />
       </header>
-      {/* Escape is Claude's in the terminal: it does not close the page. */}
-      <div className="min-h-0 flex-1" onKeyDown={(e) => e.key === "Escape" && e.preventDefault()} data-testid="room-terminal">
+      {/* The terminal fills a parent in column. Escape is Claude's there: it does not close the page. */}
+      <div className="flex min-h-0 flex-1 flex-col" onKeyDown={(e) => e.key === "Escape" && e.preventDefault()} data-testid="room-terminal">
         <SessionTerminal key={room.id} session={room.id} />
       </div>
     </ResizablePanel>

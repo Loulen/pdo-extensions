@@ -17,6 +17,9 @@ pub enum RoomError {
     NotFound,
     NameTaken,
     HarnessMissing,
+    /// Relaunched, the Room has no conversation to go on with, and the caller
+    /// may not start it anew.
+    NoConversation,
     /// What the core answered, other than a refusal.
     Core(HostedRefusal),
     /// The extension has not started.
@@ -48,6 +51,12 @@ impl IntoResponse for RoomError {
                 StatusCode::CONFLICT,
                 "harness_missing",
                 "Room needs the claude-voice harness.".into(),
+            ),
+            Self::NoConversation => (
+                StatusCode::CONFLICT,
+                "no_conversation",
+                "This room has no conversation to go on with. Delete it, then open a new one."
+                    .into(),
             ),
             Self::Core(refusal) => (
                 StatusCode::from_u16(refusal.status).unwrap_or(StatusCode::BAD_GATEWAY),

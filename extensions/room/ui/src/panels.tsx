@@ -45,7 +45,10 @@ function sideOf(e: KeyboardEvent): Side | null {
   return e.key === "[" ? "left" : "right";
 }
 
-/** `[` calls `left`, `]` calls `right`. */
+/**
+ * `[` calls `left`, `]` calls `right`. Heard before the core's own listener,
+ * still there under the page: it leaves alone a key already taken.
+ */
 export function usePanelHotkeys(left: () => void, right: () => void) {
   const toggles = useRef({ left, right });
   useEffect(() => {
@@ -58,8 +61,8 @@ export function usePanelHotkeys(left: () => void, right: () => void) {
       e.preventDefault();
       toggles.current[side]();
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, []);
 }
 

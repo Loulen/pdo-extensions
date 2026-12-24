@@ -3,7 +3,8 @@
 //!
 //! - `GET /v1/rooms`, `POST /v1/rooms {name, project_id}`;
 //! - `POST /v1/rooms/{id}/terminate`, `POST /v1/rooms/{id}/relaunch`,
-//!   `DELETE /v1/rooms/{id}`;
+//!   `DELETE /v1/rooms/{id}`; a Room without a conversation to go on with is
+//!   relaunched as another one of the same name, with another id;
 //! - `GET /v1/rights?project=<id>`: `{"open": <why it is refused, or null>}`;
 //! - `GET /v1/harness`, `POST /v1/harness` (« Add it »);
 //! - `GET /v1/events`, a WebSocket: `{"type": "rooms"}`, `{"type": "harness"}`,

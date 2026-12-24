@@ -5,6 +5,11 @@
 //! No hook of the core says that Claude Code asks « Trust this folder? »: the
 //! page learns it here. Claude Code records the answer in `.claude.json`, for
 //! the folder; a folder above it that is trusted is enough.
+//!
+//! Nor does the core know whether a conversation of the Harnais vocal was ever
+//! written: it relaunches with `--resume <id>`, and Claude Code ends at once
+//! when it finds none. The page learns it here too, from the command line and
+//! the environment of the relaunched session.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -56,6 +61,18 @@ impl ClaudeConfig {
         false
     }
 
+    /// Whether the conversation the session `id` was relaunched into is
+    /// written; `None` while nothing tells.
+    pub fn resumes_a_conversation(&self, id: &str) -> Option<bool> {
+        let (process, conversation) =
+            processes_of(id).find_map(|p| resumed(&p.folder).map(|c| (p, c)))?;
+        let folder = variable(&process.environment, "CLAUDE_CONFIG_DIR").unwrap_or_else(|| {
+            let home = variable(&process.environment, "HOME");
+            home.unwrap_or_else(|| self.home.clone()).join(".claude")
+        });
+        is_written(&folder.join("projects"), &conversation)
+    }
+
     fn answered(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
         self.answered.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -75,18 +92,63 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
-/// The environment of the session `id`: the one of a process of this user that
-/// carries its `PDO_SESSION_ID`. Empty when there is none, and off Linux.
+/// Whether the folder `projects` of Claude Code, one folder for each working
+/// folder, holds `conversation`; `None` when it cannot be read.
+fn is_written(projects: &Path, conversation: &str) -> Option<bool> {
+    let folders = match std::fs::read_dir(projects) {
+        Ok(folders) => folders,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(false),
+        Err(_) => return None,
+    };
+    let file = format!("{conversation}.jsonl");
+    for folder in folders {
+        if folder.ok()?.path().join(&file).is_file() {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+/// The conversation the process at `folder` was asked to resume.
+fn resumed(folder: &Path) -> Option<String> {
+    let line = std::fs::read(folder.join("cmdline")).ok()?;
+    let mut arguments = line.split(|b| *b == 0).skip_while(|a| *a != b"--resume");
+    let id = std::str::from_utf8(arguments.nth(1)?).ok()?;
+    (!id.is_empty()).then(|| id.to_string())
+}
+
+/// The environment of the session `id`; empty when no process has it.
 fn environment_of(id: &str) -> Vec<u8> {
+    processes_of(id)
+        .next()
+        .map(|process| process.environment)
+        .unwrap_or_default()
+}
+
+struct Process {
+    /// Its folder in `/proc`.
+    folder: PathBuf,
+    environment: Vec<u8>,
+}
+
+/// The processes of the session `id`: those of this user that carry its
+/// `PDO_SESSION_ID`. None off Linux.
+fn processes_of(id: &str) -> impl Iterator<Item = Process> {
     let wanted = format!("PDO_SESSION_ID={id}").into_bytes();
     std::fs::read_dir("/proc")
         .into_iter()
         .flatten()
         .flatten()
         .filter(|entry| entry.file_name().as_encoded_bytes()[0].is_ascii_digit())
-        .filter_map(|entry| std::fs::read(entry.path().join("environ")).ok())
-        .find(|environment| environment.split(|b| *b == 0).any(|v| v == wanted))
-        .unwrap_or_default()
+        .filter_map(|entry| {
+            let folder = entry.path();
+            let environment = std::fs::read(folder.join("environ")).ok()?;
+            Some(Process {
+                folder,
+                environment,
+            })
+        })
+        .filter(move |process| process.environment.split(|b| *b == 0).any(|v| v == wanted))
 }
 
 /// The folder the variable `name` of `environment` names, if it is set.

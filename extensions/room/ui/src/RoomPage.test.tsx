@@ -56,6 +56,16 @@ describe("the list of rooms", () => {
     expect(within(ours).queryByText("Release planning")).not.toBeInTheDocument();
   });
 
+  it("keeps the ⋯ button within the row of its room", async () => {
+    const api = new FakeApi();
+    api.add("Release planning");
+    await open(api);
+    // The core's `Menu` wraps the button in a relative box: neither is placed itself.
+    const button = within(list()).getByRole("button", { name: "Actions for Release planning" });
+    expect(button).not.toHaveClass("absolute");
+    expect(button.parentElement?.parentElement).toHaveClass("absolute", "inset-y-0", "items-center");
+  });
+
   it("follows what happens elsewhere", async () => {
     const api = new FakeApi();
     await open(api);
@@ -148,6 +158,8 @@ describe("a live room", () => {
     const claude = screen.getByRole("complementary", { name: "Claude" });
     expect(claude).toHaveTextContent("Running");
     expect(terminal()).toHaveAttribute("data-session", "pdo-hosted-1");
+    // The core's terminal takes the height left by its parent's column.
+    expect(screen.getByTestId("room-terminal")).toHaveClass("flex", "flex-col", "flex-1");
   });
 
   it("sends to the terminal while Claude asks its first question, and sees the answer", async () => {
@@ -209,6 +221,37 @@ describe("the end of a room", () => {
     await user.click(screen.getByRole("button", { name: "Relaunch" }));
     await waitFor(() => expect(terminal()).toHaveAttribute("data-session", "pdo-hosted-1"));
     expect(api.calls).toEqual(["terminate pdo-hosted-1", "relaunch pdo-hosted-1"]);
+  });
+
+  it("follows a room relaunched anew, for want of a conversation, and says so", async () => {
+    const api = new FakeApi();
+    const room = api.add("Sandbox spike", { state: "ended" });
+    api.speechless.add(room.id);
+    await open(api, room);
+    await user.click(screen.getByRole("button", { name: "Relaunch" }));
+    await waitFor(() => expect(terminal()).toHaveAttribute("data-session", "pdo-hosted-1-anew"));
+    expect(header()).toHaveAttribute("data-address", "pdo-hosted-1-anew");
+    expect(within(list()).getAllByRole("button", { name: /^Sandbox spike/ })).toHaveLength(1);
+    expect(toasts).toMatchObject([{ text: "“Sandbox spike” had no conversation to go on with: Claude starts a new one.", kind: "info" }]);
+  });
+
+  it("does not leave the room I went to while another was relaunched anew", async () => {
+    const api = new FakeApi();
+    const room = api.add("Sandbox spike", { state: "ended" });
+    api.add("Release planning");
+    api.speechless.add(room.id);
+    const relaunch = api.relaunch;
+    let answer = () => {};
+    api.relaunch = async (id) => {
+      await new Promise<void>((resolve) => (answer = resolve));
+      return relaunch(id);
+    };
+    await open(api, room);
+    await user.click(screen.getByRole("button", { name: "Relaunch" }));
+    await user.click(within(list()).getByRole("button", { name: /^Release planning/ }));
+    await act(async () => answer());
+    await waitFor(() => expect(within(list()).queryByText("Terminated")).not.toBeInTheDocument());
+    expect(header()).toHaveAttribute("data-address", "pdo-hosted-2");
   });
 
   it("deletes after a confirmation, and leaves the room", async () => {
@@ -315,6 +358,27 @@ describe("the side panels", () => {
     await user.keyboard("]");
     await user.click(screen.getByRole("button", { name: "Hide Claude" }));
     expect(rail("right")).toBeInTheDocument();
+  });
+
+  it("take their keys before the core, whose own panels are under the page", async () => {
+    const underneath = vi.fn();
+    const core = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      e.preventDefault();
+      underneath(e.key);
+    };
+    window.addEventListener("keydown", core);
+    try {
+      const api = new FakeApi();
+      await open(api, api.add("Release planning"));
+      fireEvent.keyDown(document.body, { key: "[" });
+      fireEvent.keyDown(document.body, { key: "]" });
+      expect(rail("left")).toBeInTheDocument();
+      expect(rail("right")).toBeInTheDocument();
+      expect(underneath).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", core);
+    }
   });
 
   it("do not fold while typing in the terminal", async () => {

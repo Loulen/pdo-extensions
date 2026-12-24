@@ -48,7 +48,9 @@ To remove it, delete the `claude-voice` block from the file.
 - **First question**: the first time in a folder, Claude Code asks if you trust it. Answer in the
   terminal; the page says so.
 - **Terminate** ends the session and keeps the room; **Relaunch** goes on with the same
-  conversation; **Delete** takes a terminated room out of the list.
+  conversation; **Delete** takes a terminated room out of the list. A room that ended before Claude
+  had a conversation (you answered « No » to the first question) starts a new one when relaunched:
+  same name, new link.
 - `[` folds the list, `]` folds Claude, **Enlarge** folds both.
 
 Each gesture is an operation of PDO on a session (`open`, `terminate`, `relaunch`, `forget`): an

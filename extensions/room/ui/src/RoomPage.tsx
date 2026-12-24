@@ -1,7 +1,7 @@
 // The page of Room (`topbar/end`), in three zones: the Rooms (RoomList), the
 // centre (SharedScreen), Claude and its terminal (ClaudePane). Its deep link is
 // `#/ext/room/topbar/end/<room id>`.
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AudioLines, Copy, Plus, RotateCcw, Square, Trash2 } from "lucide-react";
 import { Button, ConfirmDialog, IconButton, copyToClipboard, toast, type PageShell } from "@pdo/extension-ui";
 import { httpApi, type Api, type Room } from "./api";
@@ -42,6 +42,11 @@ export default function RoomPage({ context, navigate, shell, api = httpApi }: Ro
     },
     [navigate],
   );
+  /** What is shown now, for a gesture that ends later. */
+  const shown = useRef(selected);
+  useEffect(() => {
+    shown.current = selected;
+  });
   const room = rooms?.find((r) => r.id === selected) ?? null;
   const live = !!room && isLive(room);
 
@@ -72,10 +77,17 @@ export default function RoomPage({ context, navigate, shell, api = httpApi }: Ro
           toast(copied ? `Link to “${r.name}” copied` : "Could not copy the link.", copied ? "info" : "error"),
         ),
       terminate: run(api.terminate),
-      relaunch: run(api.relaunch),
+      relaunch: (r) =>
+        run(async (id) => {
+          const again = await api.relaunch(id);
+          if (again.id === id) return;
+          toast(`“${r.name}” had no conversation to go on with: Claude starts a new one.`, "info");
+          await reload();
+          if (shown.current === id) show(again.id);
+        })(r),
       remove: setDeleting,
     };
-  }, [api, reload]);
+  }, [api, reload, show]);
   const open = async (name: string, projectId: string) => {
     const opened = await api.open(name, projectId);
     await reload().catch(say);
@@ -174,6 +186,8 @@ export default function RoomPage({ context, navigate, shell, api = httpApi }: Ro
         </Notice>
       );
     }
+    // Relaunched without its conversation, it is another Room for a moment.
+    if (selected && busy === selected) return <p className="m-auto text-md text-text-3">Relaunching…</p>;
     return (
       <Notice
         icon={AudioLines}
