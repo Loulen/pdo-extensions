@@ -1,13 +1,14 @@
 {
   "name": "pdo-ext-canvas-ui",
   "private": true,
-  "version": "0.9.0",
+  "version": "0.10.0",
   "type": "module",
   "description": "The UI bundle of the canvas extension, embedded by extensions/canvas/build.rs",
   "scripts": {
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "bench": "node --experimental-strip-types bench/latency.ts"
   },
   "dependencies": {
     "@excalidraw/excalidraw": "0.18.1",
@@ -25,6 +26,7 @@
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.1",
     "jsdom": "^29.1.1",
+    "playwright-core": "^1.65.2",
     "react": "^19.2.5",
     "react-dom": "^19.2.5",
     "tailwindcss": "^4.2.4",

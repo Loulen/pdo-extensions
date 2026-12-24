@@ -12,3 +12,10 @@ afterEach(() => {
   toasts.length = 0;
   journals.clear();
 });
+
+// Node 22+ has a `localStorage` of its own, unusable without
+// `--localstorage-file`, which hides jsdom's: the page's is jsdom's.
+declare const jsdom: { window: Window } | undefined;
+if (typeof globalThis.localStorage?.getItem !== "function" && typeof jsdom !== "undefined") {
+  Object.defineProperty(globalThis, "localStorage", { value: jsdom.window.localStorage, configurable: true });
+}

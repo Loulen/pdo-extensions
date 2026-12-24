@@ -49,7 +49,7 @@ A full-window page, opened by the Canvas icon of the top bar: a sidebar of Canva
 
 ### Live collaboration
 
-Each open Canvas holds a WebSocket with the daemon: what one person saves reaches the others within a second, reconciled Element by Element (highest version, then lowest nonce). Pointers, selections and avatars follow; a Reader follows in view mode.
+Each open Canvas holds a WebSocket with the daemon: what one person saves reaches the others within a second, reconciled Element by Element (highest version, then lowest nonce). A stroke drawn by hand stays local until the pen lifts, then appears whole for the others (ADR-0013). Pointers, selections and avatars follow; a Reader follows in view mode.
 
 [Docs →](docs/adr/0011-scene-reconciliee-element-par-element.md)
 
@@ -162,12 +162,64 @@ in a slot placed after the eraser, and placed again when Excalidraw rebuilds its
 nodes (`vite.config.ts`, `noLinkIconOnNodes`) and fails when `renderLinkIcon` changes shape after an
 Excalidraw upgrade.
 
+Excalidraw chooses its mobile interface from the size of its container only. « Tablet interface », in
+the group « This browser » of the ☰ menu (a setting of the browser), imposes it whatever the size:
+the build patches Excalidraw's `isMobileBreakpoint` behind a flag the board sets, and makes a
+`resize` of the window compute the container's breakpoint again, so that the interface switches
+without a reload (`patches/tabletInterface.ts`, ADR-0012). The build fails when either point changes
+shape after an Excalidraw upgrade.
+
+Three more patches serve the pen (ADR-0012), each asking a hook the board puts on `window`
+(`src/inkHook.ts`): `coalescedSamples` appends to a freehand stroke every sample the browser
+grouped (`getCoalescedEvents`, with its pressure), where Excalidraw keeps one point per frame;
+`keptStrokeCanvas` keeps the canvas of the stroke in progress mounted between strokes, where
+Excalidraw allocated one the size of the window at each press, before the first ink;
+`desynchronizedInk` gives that canvas a `desynchronized` 2D context when « Low-latency ink »
+applies (☰ › This browser; on by default once a pen drew in the browser, marked « auto » until the
+browser chooses), clears it once rather than at each render, and tells the board each drawing of
+the stroke (its first ink). With « Low-latency ink », the points the browser predicts
+(`getPredictedEvents`) are drawn at the tip of the stroke and taken out before the next samples and
+at the lift: never saved. The build fails when a pattern is gone (`src/excalidrawPatches.test.ts`
+checks them against the installed Excalidraw).
+
+`getCoalescedEvents` and `getPredictedEvents` exist only in a secure context (HTTPS, or
+`localhost`) since Chrome 129: over plain HTTP from another machine, a tablet gets one sample per
+frame. Serve PDO over HTTPS to the tablet (or, to try, list its address in Chrome's
+`chrome://flags/#unsafely-treat-insecure-origin-as-secure`).
+
 `build.rs` embeds the built screen: `canvas.js` (React and `@pdo/extension-ui` come from PDO's
 import map), its chunks loaded on demand (`chunks/`) and Excalidraw's fonts (`fonts/`). Two sources,
 the first that applies wins:
 
 - `CANVAS_UI_DIST=<absolute path>`: an already built bundle (the `dist/` of `pnpm run build`);
 - else `pnpm run build` in `extensions/canvas/ui/`, after `pnpm install --frozen-lockfile`.
+
+### The latency bench
+
+« Latency measures », in the group « This browser » of the ☰ menu (a setting of the browser, kept
+in its local storage), shows a pill with the Mesures de latence of the last stroke drawn by hand:
+samples received and kept, delay from the press to the first ink (« 1st ink »), delay from the
+input to the next frame (median, p95), long tasks. It
+unfolds into the last 10 strokes, with their context; « Copy » gives them as a Markdown table.
+
+The bench measures the same numbers without a tablet: against a running PDO with Canvas installed,
+reachable as the local operator (a PDO launched apart) or with a personal token, it seeds a Canvas
+of 2,000 Elements, opens it in Chrome with a second browser context editing it, draws pen strokes
+at 240 Hz through the Chrome DevTools Protocol, and prints a Markdown table.
+
+```bash
+cd extensions/canvas/ui
+pnpm run bench --url http://127.0.0.1:5172                 # the PDO's own screen
+pnpm run bench --url http://127.0.0.1:5172 --ui dist       # this build of the screen (`pnpm run build`)
+pnpm run bench --url http://127.0.0.1:5172 --with tabletInterface,lowLatencyInk
+```
+
+The run « default » has the settings of the browser all off (« Low-latency ink » would turn itself
+on at the first pen stroke); each `--with` adds a run with one of them on.
+
+Options: `--token`, `--elements`, `--strokes`, `--passes` (2 by default: the spread between them is
+printed), `--rate`, `--no-editor`, `--chrome <path>`, `--headed`, `--keep` (the Canvas is moved to
+the Trash otherwise), `--json`. It needs Google Chrome installed (`--chrome` for another one).
 
 ### Compile it into a Distribution instead
 
