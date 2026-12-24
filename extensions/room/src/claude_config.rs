@@ -4,7 +4,7 @@
 //!
 //! No hook of the core says that Claude Code asks « Trust this folder? »: the
 //! page learns it here. Claude Code records the answer in `.claude.json`, for
-//! the folder; a folder above it that is trusted is enough.
+//! the folder; `trusts` says which other folders are enough.
 //!
 //! Nor does the core know whether a conversation of the Harnais vocal was ever
 //! written: it relaunches with `--resume <id>`, and Claude Code ends at once
@@ -78,13 +78,37 @@ impl ClaudeConfig {
     }
 }
 
-/// Whether `config` trusts `cwd`, or a folder above it.
+/// Whether `config` trusts `cwd`, by the rule of Claude Code (observed on
+/// 2.1.358): a folder above it that is trusted is enough, but only up to the root
+/// of its Git repository. A trusted parent says nothing of a repository inside
+/// it. For a worktree, the repository it comes from is enough too. Only real
+/// paths count, not the links that lead to them.
 fn trusts(config: &Value, cwd: &Path) -> bool {
-    let real = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
-    let folders = cwd.ancestors().chain(real.ancestors());
-    folders.into_iter().any(|folder| {
-        config["projects"][folder.to_string_lossy().as_ref()]["hasTrustDialogAccepted"] == true
-    })
+    let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    let root = cwd.ancestors().find(|folder| folder.join(".git").exists());
+    let main = root.and_then(main_repository);
+    cwd.ancestors()
+        .take_while(|folder| root.is_none_or(|root| folder.starts_with(root)))
+        .chain(main.as_deref())
+        .any(|folder| {
+            let folder = folder.to_string_lossy();
+            config["projects"][folder.as_ref()]["hasTrustDialogAccepted"] == true
+        })
+}
+
+/// The repository the worktree at `root` comes from: the folder that holds its
+/// `.git`, or the repository itself when it is bare. `None` when `root` is no
+/// worktree.
+fn main_repository(root: &Path) -> Option<PathBuf> {
+    let link = std::fs::read_to_string(root.join(".git")).ok()?;
+    let git = root.join(link.strip_prefix("gitdir:")?.trim());
+    let common = std::fs::read_to_string(git.join("commondir")).ok()?;
+    let common = git.join(common.trim()).canonicalize().ok()?;
+    if common.ends_with(".git") {
+        common.parent().map(Path::to_path_buf)
+    } else {
+        Some(common)
+    }
 }
 
 /// The answer given for the home folder is never recorded: nothing tells.
@@ -184,6 +208,62 @@ mod tests {
         assert!(!claude.asks_for_trust("s1", cwd));
         config(home.path(), "/work/repo", true);
         assert!(!claude.asks_for_trust("s2", cwd));
+    }
+
+    /// Each case was tried on Claude Code 2.1.358.
+    #[test]
+    fn a_trusted_folder_above_a_repository_does_not_answer_for_it() {
+        let work = tempfile::tempdir().unwrap();
+        let work = work.path().canonicalize().unwrap();
+        let folder = |path: &str| {
+            std::fs::create_dir_all(work.join(path)).unwrap();
+        };
+        folder("plain/a");
+        folder("repo/.git/worktrees/tree");
+        folder("repo/a/b");
+        folder("repo/nested/.git");
+        folder("bare.git/worktrees/bare-tree");
+        for (tree, repository) in [("tree", "repo/.git"), ("bare-tree", "bare.git")] {
+            folder(tree);
+            let git = work.join(repository).join("worktrees").join(tree);
+            std::fs::write(git.join("commondir"), "../..\n").unwrap();
+            let link = format!("gitdir: {}\n", git.display());
+            std::fs::write(work.join(tree).join(".git"), link).unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(work.join("repo"), work.join("link")).unwrap();
+
+        for (cwd, trusted, enough) in [
+            ("plain/a", "", true),
+            ("repo", "", false),
+            ("repo", "repo", true),
+            ("repo/a/b", "", false),
+            ("repo/a/b", "repo", true),
+            ("repo/a/b", "repo/a", true),
+            ("repo/nested", "repo", false),
+            ("tree", "", false),
+            ("tree", "tree", true),
+            ("tree", "repo", true),
+            ("bare-tree", "", false),
+            ("bare-tree", "bare.git", true),
+            #[cfg(unix)]
+            ("link", "repo", true),
+            #[cfg(unix)]
+            ("link", "link", false),
+        ] {
+            let trusted_folder = match trusted {
+                "" => work.clone(),
+                inside => work.join(inside),
+            };
+            let config = json!({ "projects": {
+                trusted_folder.to_str().unwrap(): { "hasTrustDialogAccepted": true }
+            } });
+            assert_eq!(
+                trusts(&config, &work.join(cwd)),
+                enough,
+                "{cwd:?} with {trusted:?} trusted"
+            );
+        }
     }
 
     #[test]

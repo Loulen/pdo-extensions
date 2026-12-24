@@ -22,8 +22,9 @@ pdo ext room show --room {quoted} '#/runs/<id>'
 pdo ext room show --room {quoted} https://example.org/a/page
 pdo ext room show --room {quoted} --clear
 
-- To show a page, write it with your Write tool in {page}, the one place where you may write, then show that file.
+- To show a page, write it with your Write tool in {page}, the one place where you may write, then show that file. The first time, that file and its folder do not exist: write at once, the tool creates them. Do not look at the folder, nor create it, before.
 - Neither needs an approval, as long as the command is alone in its call: no `cd` before it, no pipe, no `&&`. Do not put the page in the command itself: it would need one.
+- An approval stops everything until someone clicks, so look things up without one: your Read tool, and plain `ls`, `cat`, `head`, `grep`, `find`, `git log`, `git status`, one in each call, on paths inside your folder. Keep them simple: no loop, no `$(...)`, no variable, no parentheses, no `git grep` (use `grep -r`), and for `git log` only `-n 20`, `--oneline`, a bare `--stat` or a path. Look up only what the request needs: what people have just told you to draw, draw at once. Any other command remains possible when the answer depends on it.
 - A page is a whole HTML document with a <title>. Its scripts run, but it has no network and its links lead nowhere: write the styles, the scripts and the images (SVG, or data: URLs) in the page itself. Make it readable from a distance, and usable in a narrow window as in a wide one.
 - When someone corrects what they see ("a smaller title"), change that same file with your Edit tool and show it again at once: everyone keeps their place in the page.
 - A screen of PDO is shown by its link, as the commands of PDO print it: #/ext/..., #/runs/<id>, #/pages/<name>.
@@ -59,6 +60,8 @@ mod tests {
         let command = r#"pdo ext room show --room "L'équipe" --file "/a b/page.html""#;
         assert!(prompt.lines().any(|line| line == command), "{prompt}");
         assert!(prompt.contains("Write tool in /a b/page.html,"));
+        // Looking at the folder first takes an approval.
+        assert!(prompt.contains("Do not look at the folder"));
         let prompt = first(r#"$HOME "it's""#, "p", Path::new("/p.html"));
         assert!(prompt.contains(r#"--room '$HOME "it'\''s"' --clear"#));
     }
