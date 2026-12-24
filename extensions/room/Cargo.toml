@@ -37,6 +37,8 @@ libc = "0.2"
 # The remote sites of the shared screen: their address and their headers.
 url = "2"
 percent-encoding = "2"
+# The key a page of PDO shows to take part in a call.
+uuid.workspace = true
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 
 [dev-dependencies]

@@ -481,12 +481,8 @@ impl Rooms {
 
     /// The address people open this PDO at. From a thread, not from a task.
     pub fn public_url(&self) -> Url {
-        tokio::runtime::Handle::current().block_on(self.public_address())
-    }
-
-    /// The same, from a task.
-    pub async fn public_address(&self) -> Url {
-        Url::parse(&self.host.public_url().await).unwrap_or_else(|_| {
+        let read = tokio::runtime::Handle::current().block_on(self.host.public_url());
+        Url::parse(&read).unwrap_or_else(|_| {
             Url::parse(pdo_extension_kit::DEFAULT_PUBLIC_URL).expect("an address")
         })
     }

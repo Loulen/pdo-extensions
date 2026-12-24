@@ -58,7 +58,8 @@ export function fakeCall() {
   const media = new FakeMedia();
   const terminal = new FakeTerminal(media);
   const sockets: FakeSocket[] = [];
-  const refusal: { why: string | null } = { why: null };
+  /** What Room, or the network, answers instead of the path of the socket. */
+  const refusal: { error: Error | null } = { error: null };
   const call = new RoomCall({
     media,
     terminal,
@@ -67,7 +68,10 @@ export function fakeCall() {
       sockets.push(socket);
       return socket;
     },
-    refusedFor: async () => refusal.why,
+    socketPath: async (room) => {
+      if (refusal.error) throw refusal.error;
+      return `/call/${room}`;
+    },
   });
   const say = (message: object) => sockets.at(-1)!.deliver(message);
   return {

@@ -10,7 +10,8 @@
 //!   (`page`), for the frame of the Écran partagé and for a tab of its own;
 //! - `GET /v1/rights?project=<id>`: `{"open": <why it is refused, or null>}`;
 //! - `GET /v1/harness`, `POST /v1/harness` (« Add it »);
-//! - `GET /v1/rooms/{id}/call`, a WebSocket: takes part in its Appel, as below;
+//! - `GET /v1/rooms/{id}/call`: `{"key"}`, to take part in its Appel, or why it
+//!   is refused; and with `?key=<key>`, a WebSocket: takes part in it, as below;
 //! - `GET /v1/events`, a WebSocket: `{"type": "rooms"}`, `{"type": "harness"}`,
 //!   `{"type": "resync"}`, each time something is to be read again; and
 //!   `{"type": "screen", "room": <id>, "revision": <number, or null>}` when a
@@ -21,11 +22,13 @@
 //!   /v1/rooms, or null>}` each time an Appel changes, down to who speaks.
 //!
 //! The socket of an Appel takes `session` × `take_control` on the session of the
-//! Room, and a page of PDO: else 403, before the upgrade. Its binary messages
-//! are frames of 20 ms of raw sound, 16 bits, mono, 48 kHz (1920 bytes): what
-//! the Participant says, in one way, what it hears, in the other. The page sends
-//! them without a pause, even muted: ten seconds without a message, and it is
-//! gone. Its text messages:
+//! Room, and the key, which only a page of PDO can read (`origin`): else 403,
+//! before the upgrade. A browser does not say why an upgrade is refused: the
+//! page reads it when it asks for the key. The binary messages are frames of
+//! 20 ms of raw sound, 16 bits, mono, 48 kHz (1920 bytes): what the Participant
+//! says, in one way, what it hears, in the other. The page sends them without a
+//! pause, even muted: ten seconds without a message, and it is gone. The text
+//! messages:
 //!
 //! - from the page, `{"type": "mute", "muted": <bool>}`; `{"type": "calling"}`,
 //!   it asks Claude to join by its terminal, and `{"type": "not_called"}`, it
@@ -33,14 +36,12 @@
 //!   every ten;
 //! - to the page, `{"type": "joined", "me": <the id of its Participant>, "call"}`
 //!   first, then `{"type": "call", "call"}` at each change and every two
-//!   seconds; `{"type": "heard", "frames"}`, as the page does; `{"type": "over", "message"}` before Room closes: the place is
-//!   taken, the Room is terminated, the right is gone.
+//!   seconds; `{"type": "heard", "frames"}`, as the page does; `{"type":
+//!   "over", "message"}` before Room closes: the place is taken, the Room is
+//!   terminated, the right is gone.
 //!
 //! By `heard`, each side drops its sound rather than be more than a second
 //! ahead: on a connection too slow for it, the call has holes and no delay.
-//!
-//! A browser does not say why an upgrade is refused: the same address, without
-//! an upgrade, answers with the refusal.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -54,7 +55,7 @@ use pdo_extension_kit::axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use pdo_extension_kit::axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use pdo_extension_kit::axum::extract::{FromRequestParts, Path, Query};
 use pdo_extension_kit::axum::http::request::Parts;
-use pdo_extension_kit::axum::http::{header, HeaderMap, HeaderName, StatusCode};
+use pdo_extension_kit::axum::http::{header, HeaderName, StatusCode};
 use pdo_extension_kit::axum::response::{IntoResponse, Response};
 use pdo_extension_kit::axum::routing::{delete, get, post};
 use pdo_extension_kit::axum::{Extension, Json, Router};
@@ -276,19 +277,29 @@ async fn add_harness(caller: Caller) -> Result<Json<HarnessView>, RoomError> {
     caller.rooms.add_harness(&caller.actor).map(Json)
 }
 
+#[derive(Deserialize)]
+struct Shown {
+    key: Option<String>,
+}
+
+/// With an upgrade, takes part in the Appel; without, what it takes to.
 async fn join(
     caller: Caller,
     Path(id): Path<String>,
-    headers: HeaderMap,
+    Query(shown): Query<Shown>,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Result<Response, RoomError> {
-    if origin::is_foreign(&headers, &caller.rooms.public_address().await) {
+    if upgrade.is_ok() && origin::is_foreign(shown.key.as_deref()) {
         return Err(RoomError::Foreign);
     }
     let session = caller.rooms.to_call_in(&caller.actor, &id)?;
     Ok(match upgrade {
         Ok(upgrade) => upgrade.on_upgrade(move |socket| take_part(socket, caller, session)),
-        Err(plain) => plain.into_response(),
+        Err(_) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({ "key": origin::key() })),
+        )
+            .into_response(),
     })
 }
 

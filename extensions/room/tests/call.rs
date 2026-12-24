@@ -23,6 +23,9 @@ use tokio_tungstenite::tungstenite::Message;
 
 const FRAME_BYTES: usize = 1920;
 
+/// Where the page is open; the Public URL of the fake core is another address.
+const LOCALHOST: &str = "http://localhost:5272";
+
 fn frame(value: i16) -> Vec<u8> {
     value.to_le_bytes().repeat(FRAME_BYTES / 2)
 }
@@ -152,17 +155,33 @@ impl Scene {
         self.recorded_by(&[claude][..usize::from(records)]);
     }
 
-    async fn try_call(
-        &self,
-        actor: &str,
-        headers: &[(&'static str, &str)],
-    ) -> Result<Socket, StatusCode> {
+    /// What the page asks before it opens the socket: the key, or a refusal.
+    async fn admission(&self, actor: &str) -> (StatusCode, Value) {
         let path = format!("/v1/rooms/{}/call", self.room);
-        socket(self.address, actor, &path, headers).await
+        self.pdo.get(&user(actor), &path).await
     }
 
+    /// The socket with `key`, from a page at `origin`: what the core relays of
+    /// Chrome's request, which has no `Sec-Fetch-Site`, to an installed
+    /// extension, which never reads the true `Host`.
+    async fn open(
+        &self,
+        actor: &str,
+        key: Option<&str>,
+        origin: &str,
+    ) -> Result<Socket, StatusCode> {
+        let key = key.map(|key| format!("?key={key}")).unwrap_or_default();
+        let path = format!("/v1/rooms/{}/call{key}", self.room);
+        let headers = [("host", "extension"), ("origin", origin)];
+        socket(self.address, actor, &path, &headers).await
+    }
+
+    /// As the page does, at an address that is not the Public URL.
     async fn call(&self, actor: &str) -> Socket {
-        self.try_call(actor, &[]).await.unwrap()
+        let (status, admission) = self.admission(actor).await;
+        assert_eq!(status, StatusCode::OK, "{admission}");
+        let key = admission["key"].as_str();
+        self.open(actor, key, LOCALHOST).await.unwrap()
     }
 
     /// The Room, as `actor` reads it in the list.
@@ -342,37 +361,45 @@ async fn muted_nobody_hears_me() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn only_a_page_of_pdo_takes_part() {
+    let scene = scene().await;
+    let evil = "https://evil.example";
+    for key in [None, Some(""), Some("guessed")] {
+        let refused = scene.open("ana", key, evil).await;
+        assert_eq!(refused.err(), Some(StatusCode::FORBIDDEN), "{key:?}");
+    }
+    // What keeps the key from it: no other origin may read the answer.
+    let path = format!("/v1/rooms/{}/call", scene.room);
+    let answer = scene.pdo.raw(&user("ana"), &path).await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(answer.headers()["cache-control"], "no-store");
+    assert!(!answer.headers().contains_key("access-control-allow-origin"));
+
+    let mut ana = scene.call("ana").await;
+    told(&mut ana, |m| m["type"] == "joined").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn without_the_right_no_sound_in_any_way() {
     let scene = scene().await;
     let host = &scene.pdo.host;
-    let foreign = [("origin", "https://evil.example")];
+    let (_, admission) = scene.admission("rita").await;
+    let key = admission["key"].as_str();
     let refused = |answer: Result<Socket, StatusCode>| answer.err().unwrap();
-    assert_eq!(refused(scene.try_call("ana", &foreign).await), 403);
-    assert_eq!(
-        refused(
-            scene
-                .try_call("ana", &[("sec-fetch-site", "cross-site")])
-                .await
-        ),
-        403
-    );
-    let home = format!("http://{}", scene.address);
-    drop(scene.try_call("ana", &[("origin", &home)]).await.unwrap());
 
     assert_eq!(scene.listed("rita").await["refusals"]["call"], Value::Null);
     let take_control = || action("take_control");
     host.forbid(&user("rita"), ResourceKind::Session, take_control(), None);
     assert_eq!(scene.listed("rita").await["refusals"]["call"], REFUSED);
-    assert_eq!(refused(scene.try_call("rita", &[]).await), 403);
-    // The page asks why, as its browser does not say it.
-    let call = format!("/v1/rooms/{}/call", scene.room);
-    let (status, why) = scene.pdo.get(&user("rita"), &call).await;
+    assert_eq!(refused(scene.open("rita", key, LOCALHOST).await), 403);
+    // The page reads why, as its browser does not say it of a socket.
+    let (status, why) = scene.admission("rita").await;
     assert_eq!(
         (status, &why["sentence"]),
         (StatusCode::FORBIDDEN, &json!(REFUSED))
     );
     host.forbid(&user("bob"), ResourceKind::Session, Verb::Read, None);
-    assert_eq!(refused(scene.try_call("bob", &[]).await), 404);
+    assert_eq!(refused(scene.open("bob", key, LOCALHOST).await), 404);
 
     // The right goes during the Appel.
     let mut ana = scene.call("ana").await;
@@ -392,8 +419,11 @@ async fn the_call_ends_with_the_room() {
     let over = told(&mut ana, |m| m["type"] == "over").await;
     assert_eq!(over["message"], "This room was terminated.");
     assert_eq!(scene.listed("ana").await["call"], Value::Null);
-    let refused = scene.try_call("ana", &[]).await;
-    assert_eq!(refused.err(), Some(StatusCode::CONFLICT));
+    let (status, why) = scene.admission("ana").await;
+    assert_eq!(
+        (status, &why["message"]),
+        (StatusCode::CONFLICT, &json!("This room is terminated."))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -455,6 +485,8 @@ async fn a_room_without_sound_has_no_call() {
     let pdo = ready();
     let (_, room) = pdo.open(&user("ana"), "One", "p1").await;
     let path = format!("/v1/rooms/{}/call", room["id"].as_str().unwrap());
+    let (_, admission) = pdo.get(&user("ana"), &path).await;
+    let path = format!("{path}?key={}", admission["key"].as_str().unwrap());
     let mut ana = socket(pdo.serve().await, "ana", &path, &[]).await.unwrap();
     let over = told(&mut ana, |m| m["type"] == "over").await;
     assert_eq!(over["message"], "This room has no sound for now.");

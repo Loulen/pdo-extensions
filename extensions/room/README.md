@@ -155,8 +155,8 @@ pdo ext room show --room "Canvas bugs" --clear
 
 The words are in [CONTEXT.md](CONTEXT.md). `src/session.rs` holds the rooms, `src/harness.rs` the
 harness, `src/sound/` the virtual microphone and speaker, `src/call/` the call and its sound,
-`src/http.rs` the API of the page (`/ext/room/v1`), `src/origin.rs` the refusal of the other sites;
-`ui/` holds the page, with the list (`RoomList.tsx`), the centre
+`src/http.rs` the API of the page (`/ext/room/v1`), `src/origin.rs` the key that keeps the other
+sites out of a call; `ui/` holds the page, with the list (`RoomList.tsx`), the centre
 (`SharedScreen.tsx`) and Claude's pane (`ClaudePane.tsx`) apart.
 
 The shared screen: `src/show.rs` is the command, `src/site.rs` says if a site can be shown,
@@ -164,7 +164,8 @@ The shared screen: `src/show.rs` is the command, `src/site.rs` says if a site ca
 that Room knows of the inside of the core's page, to hide its top bar. `/ext/room/v1/events` tells
 each new content (`{"type": "screen", "room", "revision"}`), to the page and to anything else in PDO.
 
-The call: `/ext/room/v1/rooms/<id>/call` is a WebSocket, whose messages `src/http.rs` lists. Sound is
+The call: `/ext/room/v1/rooms/<id>/call` is a WebSocket, whose messages `src/http.rs` lists. It opens
+with the key that the same address gives without an upgrade, or says there why not. Sound is
 16-bit mono PCM at 48 kHz, in frames of 20 ms, both ways. `ui/src/call/call.ts` holds the call of the
 tab outside every component, and `CallCommands.tsx` its buttons, for any screen that shows it.
 `ui/src/call/terminal.ts` types in Claude's terminal: it relies on the core's terminal socket and on

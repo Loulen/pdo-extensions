@@ -135,16 +135,14 @@ async function call<T>(path: string, method = "GET", body?: unknown): Promise<T>
   throw new ApiError(shown || `PDO answered with the error ${response.status}.`, error.error ?? "internal");
 }
 
-/** The socket that takes part in the call of a Room. */
-export const callPath = (id: string) => `${roomPath(id)}/call`;
-
-/** Why that socket is refused, which a browser does not say; `null` when Room
- *  gives no reason. */
-export const callRefusedFor = (id: string): Promise<string | null> =>
-  call(callPath(id)).then(
-    () => null,
-    (e: unknown) => (e instanceof ApiError && e.slug !== "internal" ? e.message : null),
-  );
+/** The socket that takes part in the call of a Room, with the key Room gives to
+ *  PDO's own pages. Fails with the reason when I may not, which a browser does
+ *  not say of a socket. */
+export async function callSocketPath(id: string): Promise<string> {
+  const path = `${roomPath(id)}/call`;
+  const { key } = await call<{ key: string }>(path);
+  return `${path}?key=${encodeURIComponent(key)}`;
+}
 
 export const httpApi: Api = {
   rooms: () => call(`${BASE}/rooms`),

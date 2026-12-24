@@ -2,7 +2,7 @@
 // outside every component, so that what shows it (the page, a bar on the other
 // screens) may come and go. One call at a time.
 import { openProbedSocket, type ProbedSocket } from "@pdo/extension-ui";
-import { callPath, callRefusedFor, type Call, type Room } from "../api";
+import { ApiError, callSocketPath, type Call, type Room } from "../api";
 import { MicrophoneError, browserMedia, type Media, type MicrophoneProblem, type Sound } from "./media";
 import { TerminalError, claudeTerminal, type ClaudeTerminal } from "./terminal";
 
@@ -11,8 +11,8 @@ export interface CallMeans {
   media: Media;
   terminal: ClaudeTerminal;
   openSocket: (path: string) => ProbedSocket;
-  /** Why the call of a Room does not open to me, if Room says so. */
-  refusedFor: (room: string) => Promise<string | null>;
+  /** The path of the socket of a Room's call; it fails with why I may not join. */
+  socketPath: (room: string) => Promise<string>;
 }
 
 /** The daemon says something every two seconds: silent longer, it is gone. */
@@ -72,6 +72,19 @@ export function microphoneNotice(problem: MicrophoneProblem): Omit<CallNotice, "
       return { title: "The microphone did not start", text: "Another application may be using it. Close it, then call again." };
   }
 }
+
+const LOST: Omit<CallNotice, "room"> = { title: "The call was cut", text: "The connection to PDO was lost. Call again." };
+
+/** PDO answers, and its socket does not open: a proxy, or the core, which takes
+ *  the page for another site. */
+const BLOCKED: Omit<CallNotice, "room"> = {
+  title: "The call did not open",
+  text: "PDO answers, but the connection that carries the sound is refused. Open PDO at its Public URL (Settings > General). If you do already, check that the proxy in front of PDO lets WebSockets through.",
+};
+
+/** Why I may not join, as Room says it; else PDO did not answer. */
+const refusalNotice = (e: unknown): Omit<CallNotice, "room"> =>
+  e instanceof ApiError && e.slug !== "internal" ? { title: "You are not in the call", text: e.message } : LOST;
 
 /** The pieces of one call, from Call to the end. */
 interface Line {
@@ -141,7 +154,15 @@ export class RoomCall {
     } catch (e) {
       return this.finish(line, microphoneNotice(e instanceof MicrophoneError ? e.problem : "busy"));
     }
-    const socket = this.means.openSocket(callPath(id));
+    let path: string;
+    try {
+      path = await this.means.socketPath(id);
+    } catch (e) {
+      return this.finish(line, refusalNotice(e));
+    }
+    // Hung up meanwhile.
+    if (this.line !== line || line.over.signal.aborted) return;
+    const socket = this.means.openSocket(path);
     line.socket = socket;
     socket.onMessage((data) => this.receive(line, data));
     socket.onState((state) => {
@@ -149,19 +170,19 @@ export class RoomCall {
     });
   }
 
-  /** The socket closed on its own: it was refused, or the connection is lost. */
+  /** The socket closed on its own: it did not open, or the connection is lost. */
   private async cut(line: Line) {
     const current = this.state.current;
     if (this.line !== line || !current) return;
     line.sound?.close();
     if (!current.me) {
-      const why = await this.means.refusedFor(current.room.id);
-      if (why) return this.finish(line, { title: "You are not in the call", text: why });
-    } else if (current.phase === "in" && current.call?.claude !== "ended" && current.call?.participants.length === 1) {
+      return this.finish(line, await this.means.socketPath(current.room.id).then(() => BLOCKED, refusalNotice));
+    }
+    if (current.phase === "in" && current.call?.claude !== "ended" && current.call?.participants.length === 1) {
       // The terminal may still answer: Claude does not stay there with nobody.
       this.means.terminal.endCall(current.room.id).catch(() => {});
     }
-    this.finish(line, { title: "The call was cut", text: "The connection to PDO was lost. Call again." });
+    this.finish(line, LOST);
   }
 
   /** Sends what I say. On a slow connection, the call has holes and no delay. */
@@ -306,5 +327,5 @@ export const roomCall = new RoomCall({
   media: browserMedia,
   terminal: claudeTerminal,
   openSocket: (path) => openProbedSocket(path, { reconnect: false, silenceMs: SILENCE }),
-  refusedFor: callRefusedFor,
+  socketPath: callSocketPath,
 });

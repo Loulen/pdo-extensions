@@ -2,7 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
-import type { Room } from "../api";
+import { ApiError, type Room } from "../api";
 import RoomPage from "../RoomPage";
 import { FakeApi } from "../test/fakeApi";
 import { ME, fakeCall } from "../test/fakeCall";
@@ -39,7 +39,7 @@ async function inCall() {
 describe("calling Claude", () => {
   it("opens my microphone, joins, then calls Claude in its terminal", async () => {
     const { media, terminal, sockets, room, tell } = await inCall();
-    expect(sockets[0].path).toBe(`/ext/room/v1/rooms/${room.id}/call`);
+    expect(sockets[0].path).toBe(`/call/${room.id}`);
     expect(sockets[0].sent).toEqual([{ type: "calling" }]);
     expect(terminal.done).toEqual([`call ${room.id}`]);
     expect(within(participants()).getByRole("button")).toHaveTextContent("ClaudeListening");
@@ -221,14 +221,29 @@ describe("a call that does not go as asked", () => {
   it("says why Room refused it, and not that the connection was lost", async () => {
     const api = new FakeApi();
     const { sockets, refusal, media, terminal } = await open(api, api.add("Release planning"));
-    refusal.why = "Your role does not allow taking control of a session.";
+    refusal.error = new ApiError("Your role does not allow taking control of a session.", "operation_refused");
+    await user.click(button("Call"));
+    expect(await screen.findByText("You are not in the call")).toBeInTheDocument();
+    expect(screen.getByText(refusal.error.message)).toBeInTheDocument();
+    expect(media.live).toBeNull();
+    expect(sockets).toEqual([]);
+    expect(terminal.done).toEqual([]);
+  });
+
+  it.each([
+    ["PDO answers, so something refuses the socket", null, "The call did not open", /^PDO answers, but the connection that carries the sound is refused/],
+    ["Room says why", new ApiError("This room is terminated.", "terminated"), "You are not in the call", "This room is terminated."],
+    ["PDO is gone", new TypeError("Failed to fetch"), "The call was cut", "The connection to PDO was lost. Call again."],
+  ])("asks again why the socket did not open: %s", async (_, error, title, text) => {
+    const api = new FakeApi();
+    const { sockets, refusal, media } = await open(api, api.add("Release planning"));
     await user.click(button("Call"));
     await waitFor(() => expect(sockets).toHaveLength(1));
+    refusal.error = error;
     await act(async () => sockets[0].to("hors_ligne"));
-    expect(screen.getByText("You are not in the call")).toBeInTheDocument();
-    expect(screen.getByText(refusal.why)).toBeInTheDocument();
+    expect(screen.getByText(title)).toBeInTheDocument();
+    expect(screen.getByText(text)).toBeInTheDocument();
     expect(media.live).toBeNull();
-    expect(terminal.done).toEqual([]);
   });
 
   it("warns when I hang up on a Claude that was still joining", async () => {
