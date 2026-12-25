@@ -14,7 +14,7 @@ publish = false
 # The kit is the only piece of PDO an extension depends on. It is not on
 # crates.io: it is read from the PDO repository, by git `rev` while no tag of the
 # core carries the current kit (replace with `tag = "v…"` once one does).
-pdo-extension-kit = { git = "https://github.com/Loulen/prompt-driven-orchestrator", rev = "c50518b16884833d49f7035d883848f7742679d3" }
+pdo-extension-kit = { git = "https://github.com/Loulen/prompt-driven-orchestrator", tag = "v2.143.0" }
 serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

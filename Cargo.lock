@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "pdo-ext-canvas"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -850,8 +850,8 @@ dependencies = [
 
 [[package]]
 name = "pdo-extension-api"
-version = "0.61.2"
-source = "git+https://github.com/Loulen/prompt-driven-orchestrator?rev=c50518b16884833d49f7035d883848f7742679d3#c50518b16884833d49f7035d883848f7742679d3"
+version = "0.64.0"
+source = "git+https://github.com/Loulen/prompt-driven-orchestrator?tag=v2.143.0#7b339a113a754b33486d39223e885fa57508c213"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -861,8 +861,8 @@ dependencies = [
 
 [[package]]
 name = "pdo-extension-kit"
-version = "0.61.2"
-source = "git+https://github.com/Loulen/prompt-driven-orchestrator?rev=c50518b16884833d49f7035d883848f7742679d3#c50518b16884833d49f7035d883848f7742679d3"
+version = "0.64.0"
+source = "git+https://github.com/Loulen/prompt-driven-orchestrator?tag=v2.143.0#7b339a113a754b33486d39223e885fa57508c213"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -875,8 +875,8 @@ dependencies = [
 
 [[package]]
 name = "pdo-extension-macros"
-version = "0.61.2"
-source = "git+https://github.com/Loulen/prompt-driven-orchestrator?rev=c50518b16884833d49f7035d883848f7742679d3#c50518b16884833d49f7035d883848f7742679d3"
+version = "0.64.0"
+source = "git+https://github.com/Loulen/prompt-driven-orchestrator?tag=v2.143.0#7b339a113a754b33486d39223e885fa57508c213"
 dependencies = [
  "proc-macro2",
  "quote",
