@@ -132,7 +132,10 @@ everything is allowed.
 | Delete | delete for good from the Trash |
 
 A second Resource, `canvas/machine`, carries two named actions: `open_terminal` (a Terminal node, a
-shell on the daemon's machine) and `choose_folder` (a folder other than the default one).
+shell on the daemon's machine) and `choose_folder` (a folder other than the default one). A node
+that takes one is opened with it as its pilot guard: only who holds it sees, drives, terminates,
+relaunches, configures, renames, deletes from the scene or adds to it that node, even through the address of its session's terminal. This needs
+a PDO that knows the pilot guard; on an older one, canvas refuses to start such a node.
 
 ---
 
@@ -152,7 +155,7 @@ make build   # the screen, the executable, dist/canvas/
 (`on_event`, `session_env`, `session_preamble`: no other is called), what canvas adds (its screen,
 its command `pdo ext canvas`, its web addresses under `/ext/canvas/`), from which PDO writes the
 powers it shows before an install, and the Version de contrat the extension is built for (Extension
-API 1.0). A test ([`tests/release.rs`](tests/release.rs)) keeps it equal to what the code does.
+API 1.7). A test ([`tests/release.rs`](tests/release.rs)) keeps it equal to what the code does.
 
 ### The screen
 

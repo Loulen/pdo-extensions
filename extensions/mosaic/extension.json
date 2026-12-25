@@ -5,7 +5,7 @@
   "bin": "mosaic-extension",
   "ui": "ui.js",
   "readme": "README.md",
-  "contract": "1.0",
+  "contract": "1.7",
   "hooks": [],
   "adds": {
     "screens": ["Mosaic"],

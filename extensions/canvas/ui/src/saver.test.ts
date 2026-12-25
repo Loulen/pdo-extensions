@@ -37,6 +37,19 @@ describe("the save of a scene", () => {
     expect(pending.elements).toEqual([expect.objectContaining({ id: "i1", version: 2, status: "saved" })]);
   });
 
+  it("sends again an element whose version no longer moves, by its fresh nonce", () => {
+    // Past 2^53 - 1 a browser counts 2^53 + 1 as 2^53: only the nonce tells a change.
+    const max = Number.MAX_SAFE_INTEGER;
+    const saver = new SceneSaver([el("a", max)], [], null);
+    expect(SceneSaver.empty(saver.pending([el("a", max)], {}, null))).toBe(true);
+    const first = saver.pending([el("a", max + 1, { versionNonce: 8 })], {}, null);
+    expect(first.elements.map((e) => e.id)).toEqual(["a"]);
+    saver.confirm(first);
+    expect(SceneSaver.empty(saver.pending([el("a", max + 1, { versionNonce: 8 })], {}, null))).toBe(true);
+    const second = saver.pending([el("a", max + 2, { versionNonce: 9 })], {}, null);
+    expect(second.elements.map((e) => e.id)).toEqual(["a"]);
+  });
+
   it("sends an element gone from the scene as deleted, a newer copy", () => {
     // Opening a file replaces the scene without marking the old elements deleted.
     const saver = new SceneSaver([el("old", 4)], [], null);

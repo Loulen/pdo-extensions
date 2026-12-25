@@ -189,6 +189,7 @@ describe("a node of the canvas", () => {
     await waitFor(() => expect(toasts.at(-1)?.kind).toBe("error"));
     expect(toasts.at(-1)?.text).toMatch(/^Session cap reached/);
     api.capFull = false;
+    expect(screen.getByRole("button", { name: "Relaunch" })).toHaveAttribute("data-tone", "primary");
     await user.click(screen.getByRole("button", { name: "Relaunch" }));
     expect(await screen.findByTestId("session-terminal")).toBeInTheDocument();
     expect(api.calls.slice(-3)).toEqual([`terminateNode ${node.id}`, `relaunchNode ${node.id}`, `relaunchNode ${node.id}`]);
@@ -237,7 +238,7 @@ describe("a node of the canvas", () => {
     expect(screen.getByTestId("node-missing")).toHaveTextContent("This node is not on this canvas");
   });
 
-  it("leaves a Developer neither start nor drive a Terminal, nor a node in a chosen folder", async () => {
+  it("leaves a Developer neither start, drive nor rename a Terminal, nor a node in a chosen folder", async () => {
     const api = new FakeApi();
     const posed = api.addNode("c1", { kind: "terminal", name: "Terminal 1" });
     const shell = api.addNode("c1", { kind: "terminal", name: "Terminal 2" });
@@ -256,12 +257,23 @@ describe("a node of the canvas", () => {
     expect(screen.queryByTestId("session-terminal")).not.toBeInTheDocument();
     expect(screen.getByTestId("node-reserved")).toHaveTextContent(REFUSALS.open_terminal!);
     expect(screen.getByTestId("node-refusal")).toHaveTextContent(REFUSALS.open_terminal!);
-    // Terminate stays (the Canvas's Écriture); Relaunch is greyed, with why.
-    expect(screen.getByRole("button", { name: "Terminate" })).not.toHaveAttribute("aria-disabled");
+    // Terminate and Relaunch are greyed, with why: the daemon refuses both
+    // to who may not open the node.
+    const terminate = screen.getByRole("button", { name: "Terminate" });
+    expect(terminate).toHaveAttribute("aria-disabled", "true");
+    fireEvent.mouseEnter(terminate);
+    expect(screen.getByRole("tooltip")).toHaveTextContent(REFUSALS.open_terminal!);
+    fireEvent.mouseLeave(terminate);
     const relaunch = screen.getByRole("button", { name: "Relaunch" });
     expect(relaunch).toHaveAttribute("aria-disabled", "true");
+    // Greyed, it is no longer the view's main action: not drawn as one.
+    expect(relaunch).toHaveAttribute("data-tone", "default");
     fireEvent.mouseEnter(relaunch);
     expect(screen.getByRole("tooltip")).toHaveTextContent(REFUSALS.choose_folder!);
+    fireEvent.mouseLeave(relaunch);
+    // Their names are not theirs to change either.
+    for (const name of screen.getAllByTestId("node-name")) fireEvent.doubleClick(name);
+    expect(screen.queryByRole("textbox", { name: "Node name" })).not.toBeInTheDocument();
     // Nothing names a Role.
     expect(document.body).not.toHaveTextContent(/Maintainers and Administrators|Reader|Developer/);
   });

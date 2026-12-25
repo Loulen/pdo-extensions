@@ -6,6 +6,12 @@
 //! `canvas/machine` (by default a Maintainer's and an Administrator's): the
 //! daemon refuses them even when the interface would show them.
 //!
+//! Such a node's session is opened with that named action as its Garde de
+//! pilotage ([`pilot_guard`], ACD-592): the core lets only who may open the
+//! node drive its terminal, even by its session's own address; canvas's own
+//! gestures on it (terminate, end it, configure it, send to it) take the same
+//! check.
+//!
 //! The state of a node is its session's, read from the core at each read; its
 //! changes come through `on_event` ([`App::hosted_session_changed`]) and are
 //! relayed to the room of its Canvas and to the lists' subscribers.
@@ -50,6 +56,37 @@ pub fn machine_declaration() -> ResourceDeclaration {
          other than the canvas's default one",
     )
 }
+
+/// The Garde de pilotage of a node of `kind` in `folder` on `canvas`: the
+/// named action of `canvas/machine` its start takes, in the Canvas's Projets.
+/// A Terminal: `open_terminal`, in a folder of one's choice too (one guard per
+/// session; a Maintainer and an Administrator hold both actions by default).
+/// An Agent in a folder of one's choice: `choose_folder`. An Agent in the
+/// default folder: none, anyone who may draw drives it.
+pub fn pilot_guard(kind: NodeKind, folder: Option<&str>, canvas: &Canvas) -> Option<Operation> {
+    let verb = match (kind, folder) {
+        (NodeKind::Terminal, _) => OPEN_TERMINAL,
+        (NodeKind::Agent, Some(_)) => CHOOSE_FOLDER,
+        (NodeKind::Agent, None) => return None,
+    };
+    Some(on_machine(verb, canvas))
+}
+
+/// The named action `verb` of `canvas/machine`, in the Projets of `canvas`.
+fn on_machine(verb: &str, canvas: &Canvas) -> Operation {
+    Operation::new(machine(), Verb::Action(verb.to_string())).in_projects(canvas.projects())
+}
+
+/// The Garde de pilotage of `node`, on its Canvas `canvas` ([`pilot_guard`]).
+fn guard_of(node: &Node, canvas: &Canvas) -> Option<Operation> {
+    pilot_guard(node.kind, node.folder.as_deref(), canvas)
+}
+
+/// What a core answers when it opened a session without the Garde de
+/// pilotage asked: it predates it, and anyone who reads the session would
+/// drive its terminal.
+pub const UNGUARDED: &str =
+    "this PDO is too old to protect this terminal from who may not open it: update PDO";
 
 /// The environment variable that names the node a session holds.
 pub const NODE_ENV: &str = "PDO_CANVAS_NODE";
@@ -280,8 +317,108 @@ impl App {
         Ok(counter_of(&self.host.hosted_sessions(), &nodes, actor))
     }
 
-    fn on_machine(&self, verb: &str, canvas: &Canvas) -> Operation {
-        Operation::new(machine(), Verb::Action(verb.to_string())).in_projects(canvas.projects())
+    /// The Garde de pilotage of `node`, once `actor` passes it: who may not
+    /// open a node drives none of it through canvas either.
+    pub(super) fn authorize_pilot(
+        &self,
+        actor: &Actor,
+        node: &Node,
+        canvas: &Canvas,
+    ) -> Result<(), CanvasError> {
+        match guard_of(node, canvas) {
+            Some(guard) => self.authorize(actor, &guard),
+            None => Ok(()),
+        }
+    }
+
+    /// The Garde de pilotage of every live node of `canvas`, once `actor`
+    /// passes it: what ends them all at once (the Trash) ends none, rather
+    /// than some, when one is refused.
+    pub(super) fn authorize_pilots(
+        &self,
+        actor: &Actor,
+        canvas: &Canvas,
+    ) -> Result<(), CanvasError> {
+        for node in self.store.nodes(Some(&canvas.id))? {
+            let live = self
+                .host
+                .hosted_session(&node.id)
+                .is_some_and(|s| s.state.is_live());
+            if live {
+                self.authorize_pilot(actor, &node, canvas)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `actor` passes the Garde de pilotage of `node`.
+    pub(super) fn may_pilot(&self, actor: &Actor, node: &Node, canvas: &Canvas) -> bool {
+        guard_of(node, canvas).is_none_or(|guard| self.allowed(actor, &guard))
+    }
+
+    /// `session`, once it carries the Garde de pilotage `node` asks: a core
+    /// that dropped it (older than the guard) is refused, and the session it
+    /// opened ended at once, never left for anyone to drive.
+    async fn guarded(
+        &self,
+        actor: &Actor,
+        node: &Node,
+        canvas: &Canvas,
+        session: HostedSession,
+    ) -> Result<HostedSession, CanvasError> {
+        let expected = guard_of(node, canvas);
+        if session.pilot_guard == expected || expected.is_none() {
+            return Ok(session);
+        }
+        if let Err(error) = gesture(self.host.terminate_session(actor, &node.id)).await {
+            eprintln!(
+                "canvas: node `{}` opened without its guard could not be ended: {error}",
+                node.id
+            );
+        }
+        Err(CanvasError::Unavailable(UNGUARDED.to_string()))
+    }
+
+    /// Opens the session of `node`, guarded as its kind and folder ask: in
+    /// its folder, the Projet's primary repository by default, the home
+    /// without one.
+    async fn open_node(
+        &self,
+        actor: &Actor,
+        node: &Node,
+        canvas: &Canvas,
+    ) -> Result<HostedSession, CanvasError> {
+        let guard = guard_of(node, canvas);
+        let open = |folder: HostedFolder| {
+            let open = match node.kind {
+                NodeKind::Agent => {
+                    OpenSession::agent(&node.id).with_config(hosted_config(&node.config))
+                }
+                NodeKind::Terminal => OpenSession::shell(&node.id),
+            }
+            .in_folder(folder);
+            let open = match &canvas.project_id {
+                Some(project) => open.in_project(project),
+                None => open,
+            };
+            match &guard {
+                Some(guard) => open.guarded_by(guard.clone()),
+                None => open,
+            }
+        };
+        let folder = match (&node.folder, &canvas.project_id) {
+            (Some(path), _) => HostedFolder::Path { path: path.clone() },
+            (None, Some(_)) => HostedFolder::ProjectRepo,
+            (None, None) => HostedFolder::Home,
+        };
+        let repository = folder == HostedFolder::ProjectRepo;
+        let opened = match gesture(self.host.open_session(actor, open(folder))).await {
+            Err(error) if repository && no_repository(&error) => {
+                gesture(self.host.open_session(actor, open(HostedFolder::Home))).await
+            }
+            other => other,
+        }?;
+        self.guarded(actor, node, canvas, opened).await
     }
 
     /// The named actions a node of `kind` in `folder` takes on `canvas`.
@@ -293,10 +430,10 @@ impl App {
         folder: Option<&str>,
     ) -> Result<(), CanvasError> {
         if kind == NodeKind::Terminal {
-            self.authorize(actor, &self.on_machine(OPEN_TERMINAL, canvas))?;
+            self.authorize(actor, &on_machine(OPEN_TERMINAL, canvas))?;
         }
         if folder.is_some() {
-            self.authorize(actor, &self.on_machine(CHOOSE_FOLDER, canvas))?;
+            self.authorize(actor, &on_machine(CHOOSE_FOLDER, canvas))?;
         }
         Ok(())
     }
@@ -309,8 +446,8 @@ impl App {
         canvas: &Canvas,
     ) -> (Option<String>, Option<String>) {
         (
-            self.refusal(actor, &self.on_machine(OPEN_TERMINAL, canvas)),
-            self.refusal(actor, &self.on_machine(CHOOSE_FOLDER, canvas)),
+            self.refusal(actor, &on_machine(OPEN_TERMINAL, canvas)),
+            self.refusal(actor, &on_machine(CHOOSE_FOLDER, canvas)),
         )
     }
 
@@ -537,6 +674,10 @@ impl App {
             if node.canvas_id != canvas.id || !live {
                 continue;
             }
+            if let Err(error) = self.authorize_pilot(actor, &node, canvas) {
+                refusals.push(error);
+                continue;
+            }
             if let Err(error) = gesture(self.host.terminate_session(actor, &node.id)).await {
                 refusals.push(error);
                 continue;
@@ -580,7 +721,13 @@ impl App {
                 self.authorize_machine(actor, &canvas, NodeKind::Agent, folder.as_deref())?;
             }
         }
+        if name.as_ref().is_some_and(|name| *name != node.name) {
+            // A node that acts with its starter's Droits is theirs to name.
+            self.authorize_pilot(actor, &node, &canvas)?;
+        }
         if let Some(config) = &config {
+            // What a node runs is who may open it to say.
+            self.authorize_pilot(actor, &node, &canvas)?;
             if node.kind == NodeKind::Agent && session.is_some() {
                 gesture(
                     self.host
@@ -636,32 +783,7 @@ impl App {
             }
             return self.relaunch_node(actor, id).await;
         }
-        let open = |folder: HostedFolder| {
-            let open = match node.kind {
-                NodeKind::Agent => {
-                    OpenSession::agent(&node.id).with_config(hosted_config(&node.config))
-                }
-                NodeKind::Terminal => OpenSession::shell(&node.id),
-            }
-            .in_folder(folder);
-            match &canvas.project_id {
-                Some(project) => open.in_project(project),
-                None => open,
-            }
-        };
-        let folder = match (&node.folder, &canvas.project_id) {
-            (Some(path), _) => HostedFolder::Path { path: path.clone() },
-            (None, Some(_)) => HostedFolder::ProjectRepo,
-            (None, None) => HostedFolder::Home,
-        };
-        let repository = folder == HostedFolder::ProjectRepo;
-        let opened = match gesture(self.host.open_session(actor, open(folder))).await {
-            Err(error) if repository && no_repository(&error) => {
-                gesture(self.host.open_session(actor, open(HostedFolder::Home))).await
-            }
-            other => other,
-        };
-        opened?;
+        self.open_node(actor, &node, &canvas).await?;
         let view = self.node_view(node);
         self.node_applied(actor, op, &canvas);
         self.node_announced(&view, &canvas, "node_changed");
@@ -670,12 +792,14 @@ impl App {
 
     /// Terminates the session of a node: it stays on the Canvas, ended.
     /// Terminating takes the Écriture, the Canvas in the Trash included: its
-    /// nodes are not left holding slots of the Cap.
+    /// nodes are not left holding slots of the Cap; and the Garde de
+    /// pilotage of the node, when it has one.
     pub async fn terminate_node(&self, actor: &Actor, id: &str) -> Result<NodeView, CanvasError> {
         let node = self.find_node(id)?;
         let canvas = self.find(&node.canvas_id)?;
         let op = operation(Verb::Update, Some(&canvas.id), canvas.projects());
         self.authorize(actor, &op)?;
+        self.authorize_pilot(actor, &node, &canvas)?;
         if self.host.hosted_session(&node.id).is_none() {
             return Err(CanvasError::Conflict(format!(
                 "node `{}` has not started",
@@ -691,18 +815,29 @@ impl App {
 
     /// Relaunches an ended node, on behalf of `actor`: an Agent resumes its
     /// conversation when its harness can, a Terminal opens a new shell. A
-    /// full Cap refuses at once.
+    /// full Cap refuses at once. A session opened without the Garde de
+    /// pilotage its node now asks (before canvas asked it) is forgotten and
+    /// opened anew, guarded: an Agent then starts a new conversation.
     pub async fn relaunch_node(&self, actor: &Actor, id: &str) -> Result<NodeView, CanvasError> {
         let node = self.find_node(id)?;
         let (canvas, op) = self.drawable(actor, &node.canvas_id)?;
         self.authorize_machine(actor, &canvas, node.kind, node.folder.as_deref())?;
-        if self.host.hosted_session(&node.id).is_none() {
+        let Some(session) = self.host.hosted_session(&node.id) else {
             return Err(CanvasError::Conflict(format!(
                 "node `{}` has not started: start it",
                 node.name
             )));
+        };
+        let guard = guard_of(&node, &canvas);
+        if guard.is_some() && session.pilot_guard != guard && !session.state.is_live() {
+            // Opened before canvas asked the guard: a session keeps its
+            // guard for life, so it is opened anew, guarded.
+            gesture(self.host.forget_session(actor, &node.id)).await?;
+            self.open_node(actor, &node, &canvas).await?;
+        } else {
+            let relaunched = gesture(self.host.relaunch_session(actor, &node.id)).await?;
+            self.guarded(actor, &node, &canvas, relaunched).await?;
         }
-        gesture(self.host.relaunch_session(actor, &node.id)).await?;
         let view = self.node_view(node);
         self.node_applied(actor, op, &canvas);
         self.node_announced(&view, &canvas, "node_changed");
@@ -872,6 +1007,47 @@ mod tests {
         ] {
             assert!(text.contains(needle), "{needle} in {text}");
         }
+    }
+
+    fn in_project(project: &str) -> Canvas {
+        Canvas {
+            project_id: Some(project.into()),
+            ..cockpit()
+        }
+    }
+
+    fn machine_action(verb: &str, projects: &[&str]) -> Operation {
+        Operation::new(machine(), Verb::Action(verb.into()))
+            .in_projects(projects.iter().map(|p| p.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_terminal_is_guarded_by_open_terminal_in_the_canvass_projects() {
+        let canvas = in_project("prj-1");
+        assert_eq!(
+            pilot_guard(NodeKind::Terminal, None, &canvas),
+            Some(machine_action(OPEN_TERMINAL, &["prj-1"]))
+        );
+        // One guard per session, in a folder of one's choice too.
+        assert_eq!(
+            pilot_guard(NodeKind::Terminal, Some("/srv"), &canvas),
+            Some(machine_action(OPEN_TERMINAL, &["prj-1"]))
+        );
+        // Outside any Projet: the Operation is in none.
+        assert_eq!(
+            pilot_guard(NodeKind::Terminal, None, &cockpit()),
+            Some(machine_action(OPEN_TERMINAL, &[]))
+        );
+    }
+
+    #[test]
+    fn an_agent_is_guarded_only_out_of_its_default_folder() {
+        let canvas = in_project("prj-1");
+        assert_eq!(
+            pilot_guard(NodeKind::Agent, Some("/srv"), &canvas),
+            Some(machine_action(CHOOSE_FOLDER, &["prj-1"]))
+        );
+        assert_eq!(pilot_guard(NodeKind::Agent, None, &canvas), None);
     }
 
     fn agent_node() -> Node {

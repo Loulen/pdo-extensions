@@ -86,13 +86,13 @@ import { registerFlush } from "./flush";
 import { useTheme } from "./theme";
 import { tameDialogs } from "./dialogs";
 import { collaborators, LiveLink, selectedIds, type Presence } from "./live";
-import NodeCard, { NodesContext } from "./NodeCard";
+import NodeCard, { NodesContext, pilotRefusal, type NodeRights } from "./NodeCard";
 import NodeFullScreen from "./NodeFullScreen";
 import { ConfirmDeleteNodes } from "./NodeRows";
 import NodeTools, { useToolbarSlot } from "./NodeTools";
 import NodeDrawer, { DRAWER_WIDTH } from "./NodeDrawer";
 import { activatedByClick, centeredScroll, defaultFolderOf, elementId, formToSend, formValues, isNodeElement, nodeIdOf, nodeLink, posedRect, refusalText } from "./nodes";
-import { deletionsToConfirm, isCompact, onScreen, unknownElements, type NodeElement } from "./nodeScene";
+import { deletionsRefused, deletionsToConfirm, isCompact, onScreen, unknownElements, type NodeElement } from "./nodeScene";
 import SendMenuItem, { useContextMenuSlot } from "./SendMenuItem";
 import SendToNode, { type Selection } from "./SendToNode";
 import { canSend, isSendShortcut, onNodeFocus, requestNodeFocus, selectionToSend, takeNodeFocus } from "./send";
@@ -180,6 +180,18 @@ export default function Board({
   const seen = useRef(new Map<string, SeenElement>());
   /** The Elements whose copy of a node is under way. */
   const copying = useRef(new Set<string>());
+  /** What the caller may do on the nodes, at once (a change of the scene reads it before a render). */
+  const rights = useMemo<NodeRights>(
+    () => ({
+      canWrite: !readOnly,
+      canOpenTerminal: canvas.rights.open_terminal,
+      canChooseFolder: canvas.rights.choose_folder,
+      refusals: { ...canvas.rights.refusals, ...(readOnlyWhy ? { write: readOnlyWhy } : {}) },
+    }),
+    [canvas.rights, readOnly, readOnlyWhy],
+  );
+  const rightsRef = useRef(rights);
+  rightsRef.current = rights;
   /** The deletions waiting for a confirmation: their Elements are back meanwhile. */
   const [confirming, setConfirming] = useState<NodeElement[] | null>(null);
   /** The node in full screen on the board. */
@@ -430,9 +442,18 @@ export default function Board({
 
   // Deleting the Element of a node that holds a session (Delete, the menu,
   // cut, the eraser) ends it: the Element comes back at once, unsaved, and the
-  // board asks. Whether it asked.
+  // board asks. The Element of a node the caller may not open comes back as
+  // well, its refusal said: the daemon would refuse the save. Whether it
+  // held the deletion.
   const askBeforeDeleting = useCallback(
     (elements: readonly OrderedExcalidrawElement[]) => {
+      const refused = deletionsRefused(elements, seen.current, nodesRef.current, (n) => pilotRefusal(rightsRef.current, n));
+      if (refused.length > 0) {
+        for (const r of refused) seenAs(r.element, false);
+        changeElements(new Set(refused.map((r) => r.element)), { isDeleted: false }, false);
+        toast(refused[0].refusal, "error");
+        return true;
+      }
       const asked = deletionsToConfirm(elements, seen.current, nodesRef.current);
       for (const e of elements) if (isNodeElement(e)) seen.current.set(e.id, e as unknown as SeenElement);
       // Its node gone from every Element (another browser deleted it): no full screen left.
@@ -765,10 +786,7 @@ export default function Board({
       nodes,
       catalog,
       defaultFolder,
-      canWrite: !readOnly,
-      canOpenTerminal: canvas.rights.open_terminal,
-      canChooseFolder: canvas.rights.choose_folder,
-      refusals: { ...canvas.rights.refusals, ...(readOnlyWhy ? { write: readOnlyWhy } : {}) },
+      ...rights,
       justPosed,
       fullScreen,
       toggleFullScreen: (id) => setFullScreen((current) => (current === id ? null : id)),
@@ -796,7 +814,7 @@ export default function Board({
         return relaunched;
       },
     }),
-    [api, canvas.rights, catalog, defaultFolder, details, fullScreen, justPosed, keepNode, nodes, readOnly, readOnlyWhy],
+    [api, catalog, defaultFolder, details, fullScreen, justPosed, keepNode, nodes, rights],
   );
 
   // The live connection, once the scene shows: the others' saves and
