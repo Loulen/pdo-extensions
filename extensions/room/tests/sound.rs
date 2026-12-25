@@ -402,8 +402,6 @@ mod heard {
             let server = Command::new("pulseaudio")
                 .args(["-n", "--daemonize=no", "--use-pid-file=no"])
                 .args(["--exit-idle-time=-1", "--disable-shm=yes"])
-                // As the private ones: else it asks rtkit for its priority, by
-                // D-Bus, and may wait for the answer longer than this test.
                 .args(["--realtime=no", "--high-priority=no"])
                 .args(["--log-target=stderr", "--log-level=error"])
                 .args(["-L", "module-null-sink sink_name=laptop"])
@@ -412,6 +410,10 @@ mod heard {
                     "module-native-protocol-unix socket={} auth-anonymous=1",
                     socket.display()
                 ))
+                // As the private ones, without the session bus of the machine:
+                // a single PulseAudio may have its name there, the next ones end.
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
                 .envs(["HOME", "PULSE_RUNTIME_PATH", "PULSE_STATE_PATH"].map(|n| (n, folder)))
                 .spawn()
                 .unwrap();
