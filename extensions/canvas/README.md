@@ -155,7 +155,7 @@ make build   # the screen, the executable, dist/canvas/
 (`on_event`, `session_env`, `session_preamble`: no other is called), what canvas adds (its screen,
 its command `pdo ext canvas`, its web addresses under `/ext/canvas/`), from which PDO writes the
 powers it shows before an install, and the Version de contrat the extension is built for (Extension
-API 1.0). A test ([`tests/release.rs`](tests/release.rs)) keeps it equal to what the code does.
+API 1.7). A test ([`tests/release.rs`](tests/release.rs)) keeps it equal to what the code does.
 
 ### The screen
 
