@@ -402,6 +402,10 @@ mod heard {
             let server = Command::new("pulseaudio")
                 .args(["-n", "--daemonize=no", "--use-pid-file=no"])
                 .args(["--exit-idle-time=-1", "--disable-shm=yes"])
+                // As the private ones: else it asks rtkit for its priority, by
+                // D-Bus, and may wait for the answer longer than this test.
+                .args(["--realtime=no", "--high-priority=no"])
+                .args(["--log-target=stderr", "--log-level=error"])
                 .args(["-L", "module-null-sink sink_name=laptop"])
                 .arg("-L")
                 .arg(format!(
@@ -409,7 +413,6 @@ mod heard {
                     socket.display()
                 ))
                 .envs(["HOME", "PULSE_RUNTIME_PATH", "PULSE_STATE_PATH"].map(|n| (n, folder)))
-                .stderr(Stdio::null())
                 .spawn()
                 .unwrap();
             let mut programs = machine.programs.clone();
