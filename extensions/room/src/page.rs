@@ -25,7 +25,8 @@ pub const POLICY: &str = "sandbox allow-scripts; default-src 'none'; \
 
 /// The hosts the page may connect to: none. The policy above says nothing of the
 /// connections opened ahead (`preconnect`, `dns-prefetch`) nor of WebRTC: the
-/// recent versions of Chrome have this header for them, Firefox needs none.
+/// recent versions of Chrome have this header for them. Firefox has nothing: a
+/// page can have it open a connection, on which nothing is sent.
 pub const CONNECTIONS: &str = "()";
 
 const SCRIPT: &str = include_str!("page.js");

@@ -102,15 +102,17 @@ fn browsers() -> Vec<PathBuf> {
     .collect()
 }
 
-/// A Chrome that does not know the header `Connection-Allowlist`: a page still
-/// has it open a connection (`preconnect`), on which nothing is sent.
+/// Firefox, and a Chrome that does not know the header `Connection-Allowlist`: a
+/// page still has them open a connection (`preconnect`), on which nothing is
+/// sent. The Firefox of Playwright does not: its settings turn that off.
 fn opens_connections_ahead(browser: &Path) -> bool {
     let version = Command::new(browser).arg("--version").output().unwrap();
     let version = String::from_utf8_lossy(&version.stdout).into_owned();
     let major = version
         .split_whitespace()
         .find_map(|word| word.split_once('.')?.0.parse::<u32>().ok());
-    version.contains("Chrom") && major.is_some_and(|major| major < 147)
+    version.contains("Firefox")
+        || version.contains("Chrom") && major.is_some_and(|major| major < 147)
 }
 
 /// A browser of its own profile, gone with the test.
@@ -282,7 +284,7 @@ async fn a_page_reaches_neither_pdo_nor_its_cookies_nor_the_network() {
         let ahead = opens_connections_ahead(&browser);
         for (mode, mut outcome) in [("frame", frame), ("tab", tab)] {
             if ahead && outcome.network.remove("connection") {
-                eprintln!("{name}, {mode}: too old to refuse `preconnect`, update it");
+                eprintln!("{name}, {mode}: does not refuse `preconnect`");
             }
             assert_eq!(outcome.read, BTreeMap::new(), "{name}, {mode}: read of PDO");
             assert_eq!(outcome.pdo, BTreeSet::new(), "{name}, {mode}: reached PDO");

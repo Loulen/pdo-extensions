@@ -145,9 +145,9 @@ it.
 
 - **A page Claude writes** runs its scripts, isolated: it reaches neither PDO, nor its cookies, nor
   the network. In a new tab it is just as isolated. After a correction ("a smaller title"), you keep
-  your place in it. One limit: a Chrome that does not know the `Connection-Allowlist` header (139
-  does not) lets a page open a connection to a host it names, on which nothing is sent. An up to
-  date Chrome, and Firefox, do not.
+  your place in it. One limit: Firefox, and a Chrome that does not know the
+  `Connection-Allowlist` header (139 does not), let a page open a connection to a host it names, on
+  which nothing is sent. An up to date Chrome does not.
 - **A screen of PDO**, by its link (`#/ext/…`, `#/runs/…`, `#/pages/…`), shows with the rights of
   whoever looks: two people may not see the same thing in it. A room does not show in a room.
 - **A website** shows when it accepts to be inside another page. Many refuse (GitHub, for one): the
