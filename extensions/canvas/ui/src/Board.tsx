@@ -6,11 +6,16 @@
 //
 // The daemon keeps the scene (ADR-0011): loaded once, then the changes are
 // saved as they come (at most every SAVE_INTERVAL ms), the changed Elements
-// only, and the images once. Each new version of the scene saved, its image
-// (an SVG) follows a moment later, for `pdo ext canvas view` and `export`
-// (render.ts). Live: what the others save comes back through the Canvas's
-// connection and is reconciled the way Excalidraw does it; their named
-// pointers, selections and avatars are Excalidraw's own collaborators.
+// only, and the images once. Live: what the others save comes back through
+// the Canvas's connection and is reconciled the way Excalidraw does it; their
+// named pointers, selections and avatars are Excalidraw's own collaborators.
+// The Trait en cours stays local (ADR-0013, stroke.ts): from the press to the
+// lift of a stroke drawn by hand, nothing is saved nor reconciled, the work
+// of each change waits; at the lift the stroke is saved whole, then what the
+// others saved meanwhile is reconciled. A stroke held 10 s is saved anyway.
+// The image of the scene (an SVG, for `pdo ext canvas view` and `export`) is
+// drawn at rest, a few seconds after the last save or stroke, and when the
+// Canvas is left (render.ts).
 // Who may only read looks in Excalidraw's view mode; a pill top right says
 // so, the sentence of the refusal in its tooltip.
 //
@@ -37,11 +42,25 @@
 // (SendToNode.tsx). « Go to node » opens the node's Canvas, centres the node
 // and activates its terminal. A node renamed draws the image of the scene
 // again: `view` shows its new name.
+//
+// The settings of this browser (CAN-14): the group « This browser » of the ☰
+// menu (BrowserSettingsItems.tsx). « Latency measures » (CAN-15) measures each
+// Trait en cours (latencyProbe.ts) and shows the pill of its Mesures de
+// latence (LatencyPill.tsx).
+// « Tablet interface » (CAN-18) imposes Excalidraw's mobile interface, the
+// Interface tablette, whatever the size of the screen (tabletInterface.ts).
+// The ink (CAN-17): two patches of Excalidraw at the build (vite.config.ts,
+// ADR-0012) ask the hook the board puts on `window` (inkHook.ts): every sample
+// of the pen goes into the stroke, the stroke's canvas stays mounted between
+// strokes, and « Low-latency ink », on once a pen drew in this browser, draws
+// the stroke in progress in a desynchronized canvas with the points the
+// browser predicts at its tip (never saved).
 // Loaded in its own chunk: the page and its tests never load Excalidraw.
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   CaptureUpdateAction,
   Excalidraw,
+  Footer,
   MainMenu,
   exportToBlob,
   exportToSvg,
@@ -50,6 +69,7 @@ import {
   reconcileElements,
   restoreElements,
   sceneCoordsToViewportCoords,
+  useDevice,
   viewportCoordsToSceneCoords,
 } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI, BinaryFiles, AppState, BinaryFileData } from "@excalidraw/excalidraw/types";
@@ -61,6 +81,7 @@ import { ApiError, GENERIC_REFUSAL, refusalOf, type Api, type Canvas, type Canva
 import { blobToDataUrl, dataUrlToBytes } from "./model";
 import { SceneSaver, sendPending, type HeldFile } from "./saver";
 import { IMAGE_PADDING, SceneRenderer, forImage, imageOrigin, sceneToDraw } from "./render";
+import { StrokeGate } from "./stroke";
 import { registerFlush } from "./flush";
 import { useTheme } from "./theme";
 import { tameDialogs } from "./dialogs";
@@ -76,6 +97,12 @@ import SendMenuItem, { useContextMenuSlot } from "./SendMenuItem";
 import SendToNode, { type Selection } from "./SendToNode";
 import { canSend, isSendShortcut, onNodeFocus, requestNodeFocus, selectionToSend, takeNodeFocus } from "./send";
 import type { SendTarget } from "./api";
+import { detectPen, readSetting, useBrowserSetting, useLowLatencyInk } from "./browserSettings";
+import BrowserSettingsItems from "./BrowserSettingsItems";
+import LatencyPanel from "./LatencyPill";
+import { startLatencyProbe, type LatencyProbe } from "./latencyProbe";
+import { installInk } from "./inkHook";
+import { useTabletInterface } from "./tabletInterface";
 
 /** A node's Element as the board last saw it (Excalidraw's JSON). */
 type SeenElement = { id: string; type: string; link?: string | null; isDeleted: boolean };
@@ -171,6 +198,15 @@ export default function Board({
   const [fullScreen, setFullScreen] = useState<string | null>(null);
   const fullScreenRef = useRef(fullScreen);
   fullScreenRef.current = fullScreen;
+  /** « Latency measures », chosen in this browser: each stroke measured, its pill shown. */
+  const measuring = useBrowserSetting("latencyMeasures") === true;
+  /** What measures the strokes while « Latency measures » is on; it hears what the board does meanwhile. */
+  const probe = useRef<LatencyProbe | null>(null);
+  /** « Low-latency ink » as it applies: read by the patched Excalidraw at each stroke. */
+  const lowLatencyInk = useRef(false);
+  lowLatencyInk.current = useLowLatencyInk().on;
+  // « Tablet interface », chosen in this browser: Excalidraw's mobile interface, whatever the size.
+  useTabletInterface(useBrowserSetting("tabletInterface") === true);
 
   /** A node as the daemon now says it is: replaces the one held. */
   const keepNode = useCallback((node: CanvasNode) => {
@@ -261,6 +297,10 @@ export default function Board({
   const reported = useRef(false);
 
   const renderer = useRef<SceneRenderer | null>(null);
+  /** The Trait en cours: what the others save waits there until its lift. */
+  const gate = useRef(new StrokeGate<StoredElement>());
+  /** The save of a stroke held too long (the guard). */
+  const guardTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // What the others saved, reconciled into the scene Element by Element
   // (Excalidraw's rule: the higher version, then the lower nonce; an Element
@@ -270,6 +310,7 @@ export default function Board({
   const applyRemote = useCallback(
     (remote: StoredElement[], background: string | null) => {
       if (!loaded || !excalidraw) return;
+      const started = performance.now();
       const merged = reconcileElements(
         excalidraw.getSceneElementsIncludingDeleted(),
         remote as unknown as RemoteExcalidrawElement[],
@@ -306,16 +347,35 @@ export default function Board({
           .catch(() => {})
           .finally(() => fetching.current.delete(fileId));
       }
+      probe.current?.work("reconcile", started);
     },
     [api, canvas.id, excalidraw, knowElements, loaded],
   );
 
-  const save = useCallback(async (leaving = false) => {
-    if (!loaded || !latest.current || readOnly) return;
+  /**
+   * Saves what changed. During a stroke only when `force`d (its guard, the
+   * Canvas left), from the scene as Excalidraw holds it: its changes wait
+   * meanwhile. `leaving`: the page goes, the request outlives it.
+   */
+  const save = useCallback(async ({ leaving = false, force = false }: { leaving?: boolean; force?: boolean } = {}) => {
+    if (!loaded || readOnly) return;
+    if (gate.current.holding) {
+      if (!force) return;
+      const excalidraw = apiRef.current;
+      if (excalidraw && mounted.current) {
+        latest.current = {
+          elements: excalidraw.getSceneElementsIncludingDeleted(),
+          files: excalidraw.getFiles(),
+          background: excalidraw.getAppState().viewBackgroundColor,
+        };
+      }
+    }
+    if (!latest.current) return;
     if (saving.current) {
       await saving.current;
-      return save(leaving);
+      return save({ leaving, force });
     }
+    const started = performance.now();
     const { elements, files, background } = latest.current;
     // A copy of a node under way waits for its own node: the scene is saved
     // once its Element shows it (that change saves again).
@@ -338,12 +398,14 @@ export default function Board({
       // A new version of the scene is saved: the copies of the daemon that
       // beat ours take their place.
       reported.current = false;
-      if (sent.stale.length > 0) applyRemote(sent.stale, null);
+      // Saved by the guard of a stroke: they wait for its lift.
+      if (sent.stale.length > 0 && !gate.current.receive(sent.stale)) applyRemote(sent.stale, null);
       for (const reason of sent.refused) onError(`An image could not be saved: ${reason}`);
       // The one place a new version of the scene is known saved.
       if (sent.sceneVersion !== null) renderer.current?.sceneSaved(sent.sceneVersion);
     })();
     saving.current = run;
+    probe.current?.work("save", started);
     try {
       await run;
     } catch (e) {
@@ -493,7 +555,7 @@ export default function Board({
     [root],
   );
 
-  const onChange = useCallback(
+  const changed = useCallback(
     (elements: readonly OrderedExcalidrawElement[], appState: AppState, files: BinaryFiles) => {
       link.current?.selection(selectedIds(appState.selectedElementIds));
       // Another tool picked: no node to pose.
@@ -527,6 +589,77 @@ export default function Board({
     },
     [askBeforeDeleting, copyNode, focusTerminal, readOnly, root, save],
   );
+  // Excalidraw's `onChange`; a stroke being measured hears how long it took.
+  // During a Trait en cours it does nothing: its lift does it once.
+  const onChange = useCallback(
+    (elements: readonly OrderedExcalidrawElement[], appState: AppState, files: BinaryFiles) => {
+      if (gate.current.holding) return;
+      const started = performance.now();
+      try {
+        changed(elements, appState, files);
+      } finally {
+        probe.current?.work("onChange", started);
+      }
+    },
+    [changed],
+  );
+
+  /** The lift of the stroke under way (`strokeEnded`, below), as a listener that stays the same. */
+  const liftRef = useRef<() => void>(() => {});
+  const [cancelStroke] = useState(() => () => liftRef.current());
+  // A Trait en cours (ADR-0013): the press of the freehand tool. What waits
+  // for a save waits for the lift, the image too; a stroke held STROKE_GUARD
+  // ms is saved anyway, and again every STROKE_GUARD ms.
+  const strokeStarted = useCallback(() => {
+    if (readOnly || gate.current.holding) return;
+    gate.current.penDown(performance.now());
+    renderer.current?.strokeStarted();
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    const guard = () => {
+      const now = performance.now();
+      const wait = gate.current.guardIn(now);
+      if (wait === null) return;
+      if (wait === 0) {
+        gate.current.guarded(now);
+        void saveRef.current({ force: true });
+      }
+      guardTimer.current = setTimeout(guard, gate.current.guardIn(performance.now()) ?? 0);
+    };
+    guardTimer.current = setTimeout(guard, gate.current.guardIn(performance.now()) ?? 0);
+    // A stroke the browser takes back (a gesture of its own): no lift to wait for.
+    window.addEventListener("pointercancel", cancelStroke, { capture: true, once: true });
+  }, [cancelStroke, readOnly]);
+  // Its lift (or its cancel): Excalidraw ends the Element in the same event,
+  // so the board catches up a task later, from the scene as Excalidraw holds
+  // it. The stroke's save goes at once, then what the others saved meanwhile
+  // is reconciled.
+  const strokeEnded = useCallback(() => {
+    if (!gate.current.holding) return;
+    window.removeEventListener("pointercancel", cancelStroke, { capture: true });
+    setTimeout(() => {
+      // Cancelled, then lifted: caught up once.
+      if (!gate.current.holding) return;
+      if (guardTimer.current) clearTimeout(guardTimer.current);
+      guardTimer.current = null;
+      const held = gate.current.penUp();
+      const excalidraw = apiRef.current;
+      if (excalidraw && mounted.current) {
+        changed(excalidraw.getSceneElementsIncludingDeleted(), excalidraw.getAppState(), excalidraw.getFiles());
+      }
+      if (timer.current) {
+        clearTimeout(timer.current);
+        timer.current = null;
+        void saveRef.current();
+      }
+      if (held) {
+        if (held.elements.length > 0 || held.background !== null) applyRemoteRef.current(held.elements, held.background);
+        if (held.version !== null) renderer.current?.known(held.version);
+      }
+      renderer.current?.strokeEnded();
+    }, 0);
+  }, [cancelStroke, changed]);
+  liftRef.current = strokeEnded;
 
   // Posing a node: the tool picked, a press then a release on the canvas draw
   // its frame, as Excalidraw draws a rectangle (posedRect). An Agent is posed
@@ -711,11 +844,14 @@ export default function Board({
           welcomed = true;
         },
         node: (node) => keepNodeRef.current(node),
+        // During a Trait en cours they wait for its lift.
         scene: (scene) => {
+          if (gate.current.receive(scene.elements, scene.background, scene.scene_version)) return;
           applyRemoteRef.current(scene.elements, scene.background);
           renderer.current?.known(scene.scene_version);
         },
         elements: (elements, background, version) => {
+          if (gate.current.receive(elements, background, version)) return;
           applyRemoteRef.current(elements, background);
           if (Number.isFinite(version)) renderer.current?.known(version);
         },
@@ -744,30 +880,35 @@ export default function Board({
   }, [api, canvas.id, excalidraw, loaded]);
 
   // Leaving the Canvas (another one, the Trash, closing the page) saves what
-  // is still waiting; so does leaving the page (reload, tab closed or hidden),
-  // with a request that outlives it.
+  // is still waiting, a stroke under way included; so does leaving the page
+  // (reload, tab closed or hidden), with a request that outlives it, and the
+  // image of the scene follows.
   const saveRef = useRef(save);
   saveRef.current = save;
   useEffect(() => {
     const now = (leaving: boolean) => {
       if (timer.current) clearTimeout(timer.current);
       timer.current = null;
-      return saveRef.current(leaving);
+      return saveRef.current({ leaving, force: true });
     };
+    const away = () => void now(true).finally(() => renderer.current?.flush());
     const onHide = () => {
-      if (document.visibilityState === "hidden") void now(true);
+      if (document.visibilityState === "hidden") away();
     };
-    const onPageHide = () => void now(true);
+    const onPageHide = away;
     document.addEventListener("visibilitychange", onHide);
     window.addEventListener("pagehide", onPageHide);
     const unregister = registerFlush(canvas.id, () => now(false));
     return () => {
       document.removeEventListener("visibilitychange", onHide);
       window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pointercancel", cancelStroke, { capture: true });
+      if (guardTimer.current) clearTimeout(guardTimer.current);
+      guardTimer.current = null;
       unregister();
       void now(false);
     };
-  }, [canvas.id]);
+  }, [canvas.id, cancelStroke]);
 
   // Out of the core's UI scale (a CSS `zoom` on its root): Excalidraw maps a
   // pointer to the scene from screen pixels, and under a zoom it would put a
@@ -824,6 +965,58 @@ export default function Board({
   // Its dialogs: no link out of PDO, the focus kept (Escape closes them).
   useEffect(() => tameDialogs(document), []);
 
+  // « Latency measures » on: each Trait en cours drawn here is measured,
+  // closed at its lift (latencyProbe.ts).
+  useEffect(() => {
+    if (!measuring || !root) return;
+    const current = startLatencyProbe(root, {
+      freehand: () => apiRef.current?.getAppState().activeTool.type === "freedraw",
+      strokeElement: () => {
+        const drawn = apiRef.current?.getAppState().newElement;
+        return drawn?.type === "freedraw" ? drawn.id : null;
+      },
+      pointsOf: (id) => {
+        const element = apiRef.current?.getSceneElementsIncludingDeleted().find((e) => e.id === id);
+        return element && !element.isDeleted && element.type === "freedraw" ? element.points.length : null;
+      },
+      context: () => ({
+        ui: root.querySelector(".excalidraw.excalidraw--mobile") ? "tablet" : "desktop",
+        ink: lowLatencyInk.current ? "low-latency" : "default",
+        width: window.innerWidth,
+        height: window.innerHeight,
+        ratio: window.devicePixelRatio || 1,
+      }),
+    });
+    probe.current = current;
+    return () => {
+      current.stop();
+      if (probe.current === current) probe.current = null;
+    };
+  }, [measuring, root]);
+
+  // The ink of who may draw (CAN-17): every sample of the stroke, and the
+  // low-latency canvas and the predicted tip when « Low-latency ink » applies. A pen pressed here
+  // turns it on by default (« auto ») from this very stroke: the press is
+  // heard before Excalidraw's, which creates the stroke's canvas.
+  useEffect(() => {
+    if (readOnly || !root) return;
+    const remove = installInk(window, {
+      desynchronized: () => lowLatencyInk.current,
+      predicted: () => lowLatencyInk.current,
+      drawn: () => probe.current?.drawn(),
+    });
+    const onDown = (e: PointerEvent) => {
+      if (e.pointerType !== "pen") return;
+      detectPen();
+      lowLatencyInk.current = readSetting("lowLatencyInk") ?? true;
+    };
+    root.addEventListener("pointerdown", onDown, true);
+    return () => {
+      remove();
+      root.removeEventListener("pointerdown", onDown, true);
+    };
+  }, [readOnly, root]);
+
   // Whether Excalidraw is still there: once gone, its scene is empty.
   const mounted = useRef(true);
   useEffect(() => {
@@ -839,41 +1032,50 @@ export default function Board({
     if (!loaded || readOnly) return;
     const current = new SceneRenderer({
       produce: async () => {
-        const excalidraw = apiRef.current;
-        const scene = sceneToDraw(
-          latest.current,
-          mounted.current && excalidraw
-            ? () => ({
-                elements: excalidraw.getSceneElements(),
-                files: excalidraw.getFiles(),
-                background: excalidraw.getAppState().viewBackgroundColor,
-              })
-            : null,
-        );
-        if (!scene) return null;
-        const elements = forImage(scene.elements, names.current);
-        const origin = imageOrigin(getCommonBounds(elements), IMAGE_PADDING);
-        if (!origin) return null;
-        const svg = await exportToSvg({
-          elements,
-          files: scene.files,
-          exportPadding: IMAGE_PADDING,
-          // The daemon has the fonts: no subsetting at each save.
-          skipInliningFonts: true,
-          // Light, at its size, without the scene inside.
-          appState: {
-            viewBackgroundColor: scene.background,
-            exportBackground: true,
-            exportWithDarkMode: false,
-            exportScale: 1,
-            exportEmbedScene: false,
-          },
-        });
-        return { svg: svg.outerHTML, ...origin };
+        const started = performance.now();
+        try {
+          return await produceImage();
+        } finally {
+          probe.current?.work("image", started);
+        }
       },
       send: (version, image) => api.putRender(canvas.id, version, image.x, image.y, image.svg),
       onError: (message) => console.warn(`canvas: the image of the scene could not be sent: ${message}`),
     });
+    /** The image of the scene, an SVG, and where it starts in the scene. */
+    async function produceImage() {
+      const excalidraw = apiRef.current;
+      const scene = sceneToDraw(
+        latest.current,
+        mounted.current && excalidraw
+          ? () => ({
+              elements: excalidraw.getSceneElements(),
+              files: excalidraw.getFiles(),
+              background: excalidraw.getAppState().viewBackgroundColor,
+            })
+          : null,
+      );
+      if (!scene) return null;
+      const elements = forImage(scene.elements, names.current);
+      const origin = imageOrigin(getCommonBounds(elements), IMAGE_PADDING);
+      if (!origin) return null;
+      const svg = await exportToSvg({
+        elements,
+        files: scene.files,
+        exportPadding: IMAGE_PADDING,
+        // The daemon has the fonts: no subsetting at each save.
+        skipInliningFonts: true,
+        // Light, at its size, without the scene inside.
+        appState: {
+          viewBackgroundColor: scene.background,
+          exportBackground: true,
+          exportWithDarkMode: false,
+          exportScale: 1,
+          exportEmbedScene: false,
+        },
+      });
+      return { svg: svg.outerHTML, ...origin };
+    }
     renderer.current = current;
     current.known(loaded.sceneVersion);
     if (loaded.renderVersion === null || loaded.renderVersion < loaded.sceneVersion) {
@@ -1089,6 +1291,7 @@ export default function Board({
           }
         }}
         onPointerDown={(tool, state) => {
+          if (tool.type === "freedraw") strokeStarted();
           const kind = placingRef.current;
           if (kind && tool.type === "custom" && tool.customType === NODE_TOOL) {
             drawNode(kind, { x: state.origin.x, y: state.origin.y });
@@ -1099,6 +1302,7 @@ export default function Board({
         // its own activation there stays (the early return below keeps it a
         // no-op). A short click on a resize handle stays inert.
         onPointerUp={(tool, state) => {
+          strokeEnded();
           const api = apiRef.current;
           if (!api || tool.type !== "selection") return;
           const selected = api.getSceneElements().filter((e) => api.getAppState().selectedElementIds[e.id]);
@@ -1137,9 +1341,12 @@ export default function Board({
           <MainMenu.DefaultItems.SearchMenu />
           <MainMenu.DefaultItems.Help />
           {!readOnly && <MainMenu.DefaultItems.ClearCanvas />}
+          <MainMenu.Separator />
+          <BrowserSettingsItems Group={MainMenu.Group} Item={MainMenu.ItemCustom} readOnly={readOnly} />
           {!readOnly && <MainMenu.Separator />}
           {!readOnly && <MainMenu.DefaultItems.ChangeCanvasBackground />}
         </MainMenu>
+        {measuring && <LatencyDock />}
       </Excalidraw>
       {fullScreen && <NodeFullScreen nodeId={fullScreen} onLeave={() => setFullScreen(null)} />}
       {details && (
@@ -1172,6 +1379,63 @@ function ReadOnlyPill({ why }: { why: string }) {
         <span>Read only</span>
       </div>
     </Tooltip>
+  );
+}
+
+/**
+ * Where the pill of the Mesures de latence sits: right of the zoom and undo
+ * islands in Excalidraw's desktop interface (its footer), above the bottom
+ * bar in its mobile one (the Interface tablette); under Excalidraw's menus in
+ * both.
+ */
+function LatencyDock() {
+  const device = useDevice();
+  if (!device.editor.isMobile) {
+    // Anchored at the footer's bottom edge: the history unfolds upwards,
+    // over the board, and leaves Excalidraw's islands where they are.
+    return (
+      <Footer>
+        <div className="relative ml-2 min-w-0 flex-1" data-testid="latency-dock">
+          <div className="absolute bottom-0 left-0 max-w-full">
+            <LatencyPanel />
+          </div>
+        </div>
+      </Footer>
+    );
+  }
+  return <MobileLatencyDock />;
+}
+
+/** The pill above Excalidraw's bottom bar, at its left edge, as high as the bar is. */
+function MobileLatencyDock() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [place, setPlace] = useState<CSSProperties | null>(null);
+  useLayoutEffect(() => {
+    const container = ref.current?.closest<HTMLElement>(".excalidraw");
+    const bar = container?.querySelector<HTMLElement>(".App-bottom-bar > .Island");
+    if (!container || !bar) return;
+    const measure = () => {
+      const box = container.getBoundingClientRect();
+      const island = bar.getBoundingClientRect();
+      setPlace({ left: island.left - box.left, right: box.right - island.right, bottom: box.bottom - island.top + 8 });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(bar);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <div
+      ref={ref}
+      className="pdo-latency-dock pointer-events-none absolute z-[4] flex"
+      style={place ?? { visibility: "hidden" }}
+      data-testid="latency-dock"
+    >
+      <div className="pointer-events-auto min-w-0 max-w-full">
+        <LatencyPanel />
+      </div>
+    </div>
   );
 }
 
