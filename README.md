@@ -96,7 +96,7 @@ For each tag, the `release` workflow:
 | `description` | One sentence, shown in the Marketplace. |
 | `bin`, `ui` | The executable's name and the screen's entry in `ui/dist/`. |
 | `readme` | The extension's README, relative to its folder. The index gives its address at the tag, so its images show in the Marketplace. |
-| `contract` | The Version de contrat of the kit it is built with (`1.5`); a test checks it. |
+| `contract` | The Version de contrat of the kit it is built with (`1.7`); a test checks it. |
 | `hooks` | The hooks of the `Extension` trait it overrides; PDO calls no other. A test checks them against `#[extension]`. |
 | `adds` | What it adds by name: `screens`, `settings_pages`, `commands`, `web_addresses`, `skills`. PDO writes the powers it shows before an install from `hooks` and `adds`. |
 | `publish` | `false` for an extension that is never published (the example). Absent: published by its tags. |
