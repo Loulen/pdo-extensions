@@ -70,11 +70,22 @@ impl Server {
     /// Writes what the session and the next start of the extension read.
     pub fn write(&self) -> std::io::Result<()> {
         std::fs::write(self.folder.join("server"), &self.address)?;
+        let default = self.folder.join("default.conf");
+        std::fs::write(
+            &default,
+            "pcm.!default { type pulse hint { show on description \"Room\" } }\n\
+             ctl.!default { type pulse }\n",
+        )?;
+        // The first hook of ALSA's own file reads the files of the machine, once
+        // this one is read: a default device set there (`pipewire-alsa` does)
+        // would win. Ours is read by a second hook, after them.
         std::fs::write(
             self.folder.join("asound.conf"),
-            "</usr/share/alsa/alsa.conf>\n\
-             pcm.!default { type pulse hint { show on description \"Room\" } }\n\
-             ctl.!default { type pulse }\n",
+            format!(
+                "</usr/share/alsa/alsa.conf>\n\
+                 @hooks.1 {{ func load files [ \"{}\" ] }}\n",
+                default.display()
+            ),
         )
     }
 
