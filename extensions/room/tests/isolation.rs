@@ -103,8 +103,8 @@ fn browsers() -> Vec<PathBuf> {
 }
 
 /// Firefox, and a Chrome that does not know the header `Connection-Allowlist`: a
-/// page still has them open a connection (`preconnect`), on which nothing is
-/// sent. The Firefox of Playwright does not: its settings turn that off.
+/// page still has them open a connection (`preconnect`), on which no request
+/// is sent. The Firefox of Playwright does not: its settings turn that off.
 fn opens_connections_ahead(browser: &Path) -> bool {
     let version = Command::new(browser).arg("--version").output().unwrap();
     let version = String::from_utf8_lossy(&version.stdout).into_owned();
