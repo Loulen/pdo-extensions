@@ -5,7 +5,7 @@ name = "pdo-ext-canvas"
 description = "PDO extension « Canvas »: Excalidraw canvases, by Project"
 edition.workspace = true
 # Its own version: a tag `canvas-v<version>` publishes it (README.md).
-version = "0.3.0"
+version = "0.3.1"
 license.workspace = true
 publish.workspace = true
 repository.workspace = true
