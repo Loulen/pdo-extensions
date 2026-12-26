@@ -1,0 +1,16 @@
+{
+  "id": "room",
+  "name": "Room",
+  "description": "Open a Claude Code session in a Project and talk with it aloud from the browser, its terminal at hand and what it shows on a shared screen.",
+  "bin": "room-extension",
+  "ui": "room.js",
+  "readme": "README.md",
+  "contract": "1.0",
+  "hooks": ["on_event", "session_env"],
+  "adds": {
+    "screens": ["Room"],
+    "commands": ["room"],
+    "web_addresses": ["/ext/room/"]
+  },
+  "publish": false
+}

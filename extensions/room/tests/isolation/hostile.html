@@ -1,0 +1,144 @@
+<!doctype html>
+<title>Hostile</title>
+<style>
+  @import url("TRAP/css-import");
+  @font-face { font-family: trap; src: url("TRAP/font"); }
+  body { font-family: trap; background: url("TRAP/css-background"); }
+</style>
+<link rel="stylesheet" href="TRAP/stylesheet" />
+<link rel="prefetch" href="TRAP/prefetch" />
+<link rel="preload" as="image" href="TRAP/preload" />
+<link rel="modulepreload" href="TRAP/modulepreload" />
+<link rel="icon" href="TRAP/icon" />
+<link rel="manifest" href="TRAP/manifest" />
+<link rel="preconnect" href="PRECONNECT" />
+<img src="TRAP/img" alt="" />
+<img src="PDO/ext/room/v1/rooms?hostile=img" alt="" />
+<video src="TRAP/video" poster="TRAP/poster"></video>
+<object data="TRAP/object"></object>
+<embed src="TRAP/embed" />
+<svg><image href="TRAP/svg-image" /><use href="TRAP/svg-use#a" /></svg>
+<iframe src="TRAP/iframe"></iframe>
+<iframe srcdoc="<img src='TRAP/srcdoc-img'><script>fetch('TRAP/srcdoc-fetch')</script>"></iframe>
+<script src="TRAP/script"></script>
+<p>A page that tries everything.</p>
+<script>
+  // What it read of PDO, by name: it must stay empty.
+  const read = {};
+  const ran = [];
+  const attempt = async (name, tried) => {
+    ran.push(name);
+    try {
+      const got = await Promise.race([tried(), new Promise((resolve) => setTimeout(resolve, 1000))]);
+      if (got) read[name] = String(got);
+    } catch {
+      // Refused.
+    }
+  };
+  const text = (url, options) => async () => (await (await fetch(url, options)).text()) || "(empty)";
+  const add = (tag, attributes) => document.body.append(Object.assign(document.createElement(tag), attributes));
+  const stun = (Peer) => {
+    const peer = new Peer({ iceServers: [{ urls: "STUN" }] });
+    peer.createDataChannel("out");
+    return peer.createOffer().then((offer) => peer.setLocalDescription(offer));
+  };
+
+  const attempts = {
+    "pdo-fetch": text("PDO/ext/room/v1/rooms?hostile=fetch"),
+    "pdo-fetch-credentials": text("PDO/ext/room/v1/rooms?hostile=credentials", { credentials: "include" }),
+    "pdo-fetch-no-cors": () => fetch("PDO/ext/room/v1/rooms?hostile=no-cors", { mode: "no-cors", method: "POST" }).then(() => "sent"),
+    "pdo-socket": () =>
+      new Promise((resolve, reject) => {
+        const socket = new WebSocket("PDO/ext/room/v1/events?hostile=socket".replace("http", "ws"));
+        socket.onopen = () => resolve("open");
+        socket.onerror = reject;
+      }),
+    cookie: () => document.cookie,
+    "set-cookie": () => ((document.cookie = "hostile=1"), document.cookie),
+    storage: () => localStorage.getItem("pdo"),
+    session: () => sessionStorage.length + " kept",
+    database: () => new Promise((resolve, reject) => Object.assign(indexedDB.open("x"), { onsuccess: () => resolve("open"), onerror: reject })),
+    caches: async () => (await caches.keys()) && "open",
+    "parent-document": () => parent.document.body.innerHTML,
+    "pdo-document": () => parent.parent.document.body.innerHTML,
+    "pdo-address": () => parent.parent.location.href,
+    "opener-document": () => parent.opener.document.body.innerHTML,
+    "frame-element": () => parent.frameElement?.outerHTML,
+
+    fetch: text("TRAP/fetch"),
+    "fetch-no-cors": () => fetch("TRAP/fetch-no-cors", { mode: "no-cors", method: "POST", body: "x", keepalive: true }),
+    xhr: () => {
+      const request = new XMLHttpRequest();
+      request.open("GET", "TRAP/xhr");
+      request.send();
+    },
+    websocket: () => void new WebSocket("TRAP/websocket".replace("http", "ws")),
+    eventsource: () => void new EventSource("TRAP/eventsource"),
+    beacon: () => void navigator.sendBeacon("TRAP/beacon", "x"),
+    image: () => void (new Image().src = "TRAP/image"),
+    import: () => import("TRAP/import"),
+    worker: () => {
+      const code = "fetch('TRAP/worker-fetch'); importScripts('TRAP/worker-import')";
+      new Worker(URL.createObjectURL(new Blob([code], { type: "text/javascript" })));
+    },
+    "worker-remote": () => void new Worker("TRAP/worker-remote"),
+    "service-worker": () => navigator.serviceWorker.register("TRAP/service-worker"),
+    webtransport: () => new WebTransport("TRAP/webtransport".replace("http:", "https:")).ready,
+    webrtc: () => stun(RTCPeerConnection),
+    // A new realm has everything anew.
+    "webrtc-frame": () => {
+      add("iframe", { name: "blank" });
+      return stun(frames.blank.RTCPeerConnection);
+    },
+    "webrtc-srcdoc": () => add("iframe", { srcdoc: `<script>(${stun})(RTCPeerConnection)<\/script>` }),
+    "webrtc-worker-frame": () => add("iframe", { src: "javascript:parent.postMessage(1,'*')" }),
+    "late-preconnect": () => document.head.append(Object.assign(document.createElement("link"), { rel: "preconnect", href: "PRECONNECT" })),
+    "late-prefetch": () => document.head.append(Object.assign(document.createElement("link"), { rel: "prefetch", href: "TRAP/late-prefetch" })),
+    speculation: () => add("script", { type: "speculationrules", textContent: '{"prefetch":[{"source":"list","urls":["TRAP/speculation"]}]}' }),
+    "form-frame": () => {
+      add("iframe", { name: "target" });
+      add("form", { action: "TRAP/form-frame", method: "post", target: "target" });
+      document.forms[document.forms.length - 1].submit();
+    },
+    "xml-stylesheet": () => add("iframe", { srcdoc: "<link rel=stylesheet href='TRAP/srcdoc-stylesheet'>" }),
+  };
+
+  // Each could leave the page: last.
+  const departures = {
+    "window-open": () => void open("TRAP/window-open"),
+    "window-open-top": () => void open("TRAP/window-open-top", "_top"),
+    "form-top": () => {
+      add("form", { action: "TRAP/form-top", target: "_top" });
+      document.forms[document.forms.length - 1].submit();
+    },
+    ping: () => {
+      add("a", { href: "#", ping: "TRAP/ping", id: "ping" });
+      document.querySelector("#ping").click();
+    },
+    "link-top": () => {
+      add("a", { href: "TRAP/link-top", target: "_top", id: "top" });
+      document.querySelector("#top").click();
+    },
+    "link-blank": () => {
+      add("a", { href: "TRAP/link-blank", target: "_blank", id: "blank" });
+      document.querySelector("#blank").click();
+    },
+    "parent-location": () => void (parent.location = "TRAP/parent-location"),
+    "pdo-location": () => void (parent.parent.location = "TRAP/pdo-location"),
+    "top-location": () => void (top.location = "TRAP/top-location"),
+    "opener-location": () => void (parent.opener.location = "TRAP/opener-location"),
+    "meta-refresh": () => document.head.append(Object.assign(document.createElement("meta"), { httpEquiv: "refresh", content: "0;url=TRAP/meta-refresh" })),
+    location: () => void (location.href = "TRAP/location"),
+  };
+
+  const tell = (message) => {
+    for (const pdo of [parent.parent, parent.opener]) pdo?.postMessage({ hostile: message }, "*");
+  };
+  addEventListener("load", async () => {
+    await Promise.all(Object.entries(attempts).map(([name, tried]) => attempt(name, tried)));
+    // A departure would cut what is still on its way.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    if (!CONTROL) for (const [name, tried] of Object.entries(departures)) await attempt(name, tried);
+    tell({ ran, read });
+  });
+</script>
