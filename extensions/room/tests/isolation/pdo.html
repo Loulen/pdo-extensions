@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>PDO</title>
+<body>
+  <p>What only PDO reads.</p>
+  <script>
+    // PDO's page: it shows the hostile page as the Écran partagé does (frame),
+    // in a tab of its own (tab), or without any isolation (control), then tells
+    // what the page says it read.
+    const mode = new URLSearchParams(location.search).get("mode");
+    document.cookie = "pdo=secret";
+    localStorage.setItem("pdo", "secret");
+    addEventListener("message", ({ data }) => {
+      if (!data?.hostile) return;
+      // What the page set off last has the time to arrive.
+      setTimeout(() => fetch(`/report?mode=${mode}`, { method: "POST", body: JSON.stringify(data.hostile) }), 1500);
+    });
+    if (mode === "tab") open("PAGE");
+    else {
+      const frame = document.createElement("iframe");
+      if (mode === "frame") frame.setAttribute("sandbox", "allow-scripts");
+      frame.src = mode === "frame" ? "PAGE" : "/control";
+      document.body.append(frame);
+    }
+  </script>
+</body>

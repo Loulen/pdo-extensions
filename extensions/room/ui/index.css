@@ -1,0 +1,74 @@
+/*
+ * The styles of the Room page. The core already loads its sheet (preflight,
+ * fonts, the tokens of the shared design system): the page only adds the
+ * Tailwind utilities its components need, without preflight.
+ *
+ * The Tailwind theme names the core's roles without defining their value: a
+ * utility follows a switch of theme.
+ */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+@source "./src";
+
+@theme inline reference {
+  --color-*: initial;
+  --color-surface-0: var(--surface-0);
+  --color-surface-1: var(--surface-1);
+  --color-surface-2: var(--surface-2);
+  --color-hover: var(--hover);
+  --color-active: var(--active);
+  --color-selected: var(--selected);
+  --color-selected-edge: var(--selected-edge);
+  --color-line: var(--line);
+  --color-line-soft: var(--line-soft);
+  --color-line-strong: var(--line-strong);
+  --color-text: var(--text);
+  --color-text-2: var(--text-2);
+  --color-text-3: var(--text-3);
+  --color-primary: var(--primary);
+  --color-primary-hi: var(--primary-hi);
+  --color-primary-ink: var(--primary-ink);
+  --color-focus-ring: var(--focus-ring);
+  --color-scrim: var(--scrim);
+  --color-st-running: var(--color-st-running);
+  --color-st-await: var(--color-st-await);
+  --color-st-done: var(--color-st-done);
+  --color-st-blocked: var(--color-st-blocked);
+  --color-st-failed: var(--color-st-failed);
+  --color-st-skipped: var(--color-st-skipped);
+
+  /* The core's type scale, 10 to 16 px. */
+  --text-*: initial;
+  --text-2xs: var(--fs-2xs);
+  --text-2xs--line-height: var(--lh-ui);
+  --text-xs: var(--fs-xs);
+  --text-xs--line-height: var(--lh-ui);
+  --text-sm: var(--fs-sm);
+  --text-sm--line-height: var(--lh-ui);
+  --text-md: var(--fs-md);
+  --text-md--line-height: var(--lh-ui);
+  --text-lg: var(--fs-lg);
+  --text-lg--line-height: var(--lh-ui);
+  --text-xl: var(--fs-xl);
+  --text-xl--line-height: var(--lh-ui);
+
+  /* 2 px corners; `rounded-full` stays for the dots and the counts. */
+  --radius-*: initial;
+  --radius: var(--radius-ui);
+  --radius-xs: var(--radius-ui);
+  --radius-sm: var(--radius-ui);
+  --radius-md: var(--radius-ui);
+  --radius-lg: var(--radius-ui);
+  --radius-xl: var(--radius-ui);
+  --radius-2xl: var(--radius-ui);
+  --radius-3xl: var(--radius-ui);
+  --radius-4xl: var(--radius-ui);
+}
+
+@theme inline {
+  --font-sans: var(--font-ui);
+  --font-mono: var(--font-code);
+  --font-heading: var(--font-ui);
+}

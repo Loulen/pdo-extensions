@@ -23,6 +23,9 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      # The tests of Room hear real sound: a private PulseAudio, reached through
+      # ALSA as Claude Code does (`aplay` and `arecord` stand for it).
+      - run: sudo apt-get update && sudo apt-get install -y pulseaudio libasound2-plugins alsa-utils
       - run: make lint
       - run: make test
       - run: make build

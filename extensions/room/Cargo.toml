@@ -1,0 +1,48 @@
+[package]
+# The « Room » extension (id `room`): talk with a Claude Code session from the
+# browser. A Room is a Session hébergée of the core: no database here.
+name = "pdo-ext-room"
+description = "PDO extension « Room »: a Claude Code session to talk with, by Project"
+edition.workspace = true
+# Its own version. Not published for now (`"publish": false` in extension.json).
+version = "0.1.0"
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+build = "build.rs"
+
+# A library (the `Extension`) plus a one-line executable: an installed extension
+# runs the executable.
+[lib]
+name = "pdo_ext_room"
+path = "src/lib.rs"
+
+[[bin]]
+name = "room-extension"
+path = "src/main.rs"
+
+[dependencies]
+pdo-extension-kit.workspace = true
+serde.workspace = true
+# The parser the core reads the harness descriptors with: what Room checks is
+# what the core will read.
+serde_yaml.workspace = true
+# The page's event socket, the calls and the programs that carry their sound.
+tokio = { version = "1", features = ["sync", "macros", "time", "rt", "process", "io-util"] }
+futures-util.workspace = true
+# When a session ended, as the core writes it.
+chrono.workspace = true
+# The signals that stop a private sound server.
+libc = "0.2"
+# The remote sites of the shared screen: their address and their headers.
+url = "2"
+percent-encoding = "2"
+# The key a page of PDO shows to take part in a call.
+uuid.workspace = true
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+
+[dev-dependencies]
+tokio.workspace = true
+tempfile.workspace = true
+tower.workspace = true
+tokio-tungstenite.workspace = true

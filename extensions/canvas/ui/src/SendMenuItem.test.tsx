@@ -43,7 +43,8 @@ describe("« Send to node… » in the context menu", () => {
     const { onSend, open } = setup(() => true);
     const menu = open();
     await waitFor(() => expect(menu.firstElementChild).toHaveAttribute("data-testid", "send-to-node"));
-    expect(menu.firstElementChild).toHaveTextContent("Send to node…Ctrl+Shift+Enter");
+    // Its text is drawn just after its place is made.
+    await waitFor(() => expect(menu.firstElementChild).toHaveTextContent("Send to node…Ctrl+Shift+Enter"));
     expect(menu.children[1].tagName).toBe("HR");
     expect(menu.children[2]).toHaveAttribute("data-testid", "cut");
     act(() => (menu.querySelector(".pdo-send-to-node button") as HTMLButtonElement).click());
@@ -58,7 +59,7 @@ describe("« Send to node… » in the context menu", () => {
     act(() => close());
     const again = open();
     await waitFor(() => expect(again.firstElementChild).toHaveAttribute("data-testid", "send-to-node"));
-    expect(again.firstElementChild).toHaveTextContent("Send to node…");
+    await waitFor(() => expect(again.firstElementChild).toHaveTextContent("Send to node…"));
     act(() => close());
     sendable = false;
     const nodesOnly = open();
