@@ -120,6 +120,10 @@ pub struct FakeHost {
     no_termination: Mutex<bool>,
     /// What was laid in the input of a session, by its key, in order.
     typed: Mutex<Vec<(Actor, String, String)>>,
+    /// The core predates the Garde de pilotage: it drops the one asked.
+    drops_pilot_guard: Mutex<bool>,
+    /// The sessions forgotten, by key, in order.
+    forgotten: Mutex<Vec<String>>,
 }
 
 /// The home folder of the fake daemon.
@@ -271,6 +275,27 @@ impl FakeHost {
             .collect()
     }
 
+    /// The core predates (or no longer predates) the Garde de pilotage: it
+    /// opens a session without the guard asked, and says none.
+    pub fn drop_pilot_guard(&self, drop: bool) {
+        *self.drops_pilot_guard.lock().unwrap() = drop;
+    }
+
+    /// The core records a session as an older one did: without a guard.
+    pub fn unguard(&self, key: &str) {
+        let mut sessions = self.sessions.lock().unwrap();
+        let session = sessions
+            .iter_mut()
+            .find(|s| s.key == key)
+            .expect("a session");
+        session.pilot_guard = None;
+    }
+
+    /// The keys of the sessions forgotten, in order.
+    pub fn forgotten(&self) -> Vec<String> {
+        self.forgotten.lock().unwrap().clone()
+    }
+
     pub fn clear(&self) {
         self.published.lock().unwrap().clear();
         self.asked.lock().unwrap().clear();
@@ -361,6 +386,9 @@ impl Host for FakeHost {
         session.project = open.project.clone();
         session.started_by = Some(actor.clone());
         session.state = HostedState::Running;
+        if !*self.drops_pilot_guard.lock().unwrap() {
+            session.pilot_guard = open.pilot_guard.clone();
+        }
         self.sessions.lock().unwrap().push(session.clone());
         ready(Ok(session))
     }
@@ -407,6 +435,20 @@ impl Host for FakeHost {
         session.end_reason = None;
         session.started_by = Some(actor.clone());
         ready(Ok(session.clone()))
+    }
+
+    /// As the core does: an ended session only, its record erased and its
+    /// key free again.
+    fn forget_session(&self, _actor: &Actor, key: &str) -> HostedGesture {
+        let mut sessions = self.sessions.lock().unwrap();
+        let Some(at) = sessions.iter().position(|s| s.key == key) else {
+            return ready(Err(HostedRefusal::new(404, "no such session")));
+        };
+        if sessions[at].state.is_live() {
+            return ready(Err(HostedRefusal::new(409, "the session is not ended")));
+        }
+        self.forgotten.lock().unwrap().push(key.to_string());
+        ready(Ok(sessions.remove(at)))
     }
 
     fn configure_session(&self, _actor: &Actor, key: &str, config: HostedConfig) -> HostedGesture {

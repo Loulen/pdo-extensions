@@ -92,7 +92,7 @@ On a node whose session is up, **Open in Mosaic**, in the toolbar of the node's 
 ### Install from the Marketplace
 
 Mosaic is an **installed extension**: a process the PDO daemon starts and watches, installed from
-this repository, without restarting PDO. It runs on PDO 2.122 and later (Extension API 1.0).
+this repository, without restarting PDO. It runs on PDO 2.143 and later (Extension API 1.7).
 
 1. In the Marketplace, add the Source `Loulen/pdo-extensions` (the repository of PDO's open source
    extensions, this one included), or from the command line:
@@ -192,7 +192,7 @@ extensions/mosaic/
 
 [`extension.json`](extension.json) is what a publication writes into the index: no hook, what
 mosaic adds (its screen, its web addresses under `/ext/mosaic/`), and the Version de contrat the
-extension is built for (Extension API 1.0). Tests in [`src/lib.rs`](src/lib.rs) keep it equal to
+extension is built for (Extension API 1.7). Tests in [`src/lib.rs`](src/lib.rs) keep it equal to
 what the code does.
 
 The screen is three contributions ([`src/lib.rs`](src/lib.rs)):

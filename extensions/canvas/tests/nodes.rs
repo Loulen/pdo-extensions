@@ -571,14 +571,17 @@ async fn a_refused_start_changes_nothing_and_a_trashed_canvas_still_ends_its_nod
         (Some("Agent 1"), &Value::Null)
     );
 
-    // A Maintainer's node in a chosen folder: renamed by a Developer who
-    // sends its folder back unchanged.
+    // A Maintainer's node in a chosen folder: a Developer may not rename it
+    // (its Garde de pilotage), even sending its folder back unchanged; its
+    // Maintainer may.
     let maintained = pose(&api, &canvas, json!({ "kind": "agent", "folder": "/srv" })).await;
-    let (status, renamed) = dev
-        .patch(
-            &format!("/ext/canvas/v1/nodes/{}", id(&maintained)),
-            json!({ "name": "Ops", "folder": "/srv" }),
-        )
+    let maintained_uri = format!("/ext/canvas/v1/nodes/{}", id(&maintained));
+    let (status, refused) = dev
+        .patch(&maintained_uri, json!({ "name": "Ops", "folder": "/srv" }))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    let (status, renamed) = api
+        .patch(&maintained_uri, json!({ "name": "Ops", "folder": "/srv" }))
         .await;
     assert_eq!(status, StatusCode::OK, "{renamed}");
 

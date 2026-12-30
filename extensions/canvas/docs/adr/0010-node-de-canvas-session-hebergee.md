@@ -17,6 +17,20 @@ du terminal, Artefacts live) viennent du core, exportés par `@pdo/extension-ui`
 core) ; l'extension compose leur mise en page. Elle ne les recode pas : le protocole du terminal partagé (Poste, Pilote, Prise de main) évolue avec le
 core, et une copie hors contrat casse à chaque montée.
 
+### Amendement (2026-12-18) : une node qui demande `canvas/machine` est ouverte gardée
+
+Avec les Droits de qui l'a démarrée, une session se pilote par l'adresse de son terminal
+(`/sessions/<id>/pty`) sous les seules Opérations `session` du core, qu'un Developer tient : il
+pilotait le Terminal d'un Maintainer qu'il n'a pas le droit d'ouvrir. Canvas ouvre donc chaque
+Terminal, et chaque node dans un dossier choisi, avec pour Garde de pilotage du core l'action
+nommée de `canvas/machine` que sa pose demande (`open_terminal`, `choose_folder`), dans les Projets
+du Canvas ; le core la demande aussi pour terminer la session. Canvas demande la même garde à ses
+propres gestes sur la node, son nom, l'effacement de son Élément et l'ajout d'un autre compris : une node de Maintainer
+est à qui peut l'ouvrir. Un core qui perd la garde est
+refusé (la session ouverte est terminée, 503), et une session ouverte sans garde avant est rouverte
+gardée à sa relance (`docs/api-v1.md`, « La Garde de pilotage »). La garde est figée à l'ouverture :
+un Canvas déplacé vers un autre Projet garde les Projets d'avant jusqu'à la prochaine ouverture.
+
 ## Alternatives écartées
 
 - **Un Run par Node de canvas** (pipeline à un seul node interactif, `Host::create_run`) : dans

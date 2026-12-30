@@ -5,7 +5,7 @@
   "bin": "room-extension",
   "ui": "room.js",
   "readme": "README.md",
-  "contract": "1.0",
+  "contract": "1.7",
   "hooks": ["on_event", "session_env"],
   "adds": {
     "screens": ["Room"],

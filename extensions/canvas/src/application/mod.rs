@@ -34,8 +34,10 @@ use tokio::sync::{broadcast, mpsc::UnboundedSender};
 use crate::domain::canvas::{move_projects, valid_name, valid_project};
 use crate::domain::export::excalidraw_file;
 use crate::domain::image::{Frame, Rect, Render, SVG_MAX};
-use crate::domain::node::shown_by;
-use crate::domain::scene::{accepts_file, valid_file_id, DEFAULT_BACKGROUND, FILE_MAX};
+use crate::domain::node::{shown_by, Node};
+use crate::domain::scene::{
+    accepts_file, valid_file_id, DEFAULT_BACKGROUND, FILE_MAX, MAX_VERSION,
+};
 use crate::domain::{Canvas, CanvasState, Element, FileMeta, Invalid};
 use live::{Identity, Live};
 
@@ -661,6 +663,7 @@ impl App {
         let op = operation(action("trash"), Some(id), canvas.projects());
         self.authorize(actor, &op)?;
         Self::active(&canvas)?;
+        self.authorize_pilots(actor, &canvas)?;
         let nodes = self.store.nodes(Some(id))?.into_iter().map(|n| n.id);
         if let Some(refusal) = self
             .end_nodes(actor, &canvas, nodes)
@@ -746,7 +749,10 @@ impl App {
     /// only when it wins over the stored copy, and the background when given.
     /// `origin`: the live session of the sender, which the relay skips. A
     /// node whose Element left the scene (the browser asked first) has its
-    /// session terminated; its Element restored, it is back ended.
+    /// session terminated; its Element restored, it is back ended. Deleting
+    /// or adding the Element of a node `actor` may not open refuses the whole
+    /// save; bringing back the deleted Element of a node `actor` may not
+    /// open keeps it deleted, its stored copy answered as stale.
     pub async fn save_scene(
         &self,
         actor: &Actor,
@@ -761,14 +767,27 @@ impl App {
         Self::active(&canvas)?;
         let incoming = elements
             .into_iter()
-            .map(Element::from_json)
+            .map(Element::from_sent)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| CanvasError::Invalid(e.0))?;
         let background = background
             .map(|b| b.trim().to_string())
             .filter(|b| !b.is_empty() && b.len() <= 64);
+        let held = self.authorize_shown(actor, &canvas, &incoming)?;
+        let incoming: Vec<Element> = incoming
+            .into_iter()
+            .filter(|e| !held.contains_key(&e.id))
+            .chain(held.values().cloned())
+            .collect();
         let deleting = self.nodes_being_deleted(id, &incoming)?;
-        let outcome = self.store.save_scene(id, incoming, background, &now())?;
+        let mut outcome = self.store.save_scene(id, incoming, background, &now())?;
+        let kept: Vec<Element> = outcome
+            .applied
+            .iter()
+            .filter(|e| held.contains_key(&e.id))
+            .cloned()
+            .collect();
+        outcome.stale.extend(kept);
         if outcome.changed {
             self.scene_saved(actor, op, &canvas, &outcome, origin);
         }
@@ -802,6 +821,87 @@ impl App {
             .filter(|e| deleting.contains(e.id.as_str()))
             .map(|e| e.id)
             .collect())
+    }
+
+    /// Whether `actor` passes the Garde de pilotage of every node a save of
+    /// `canvas` takes off the scene or puts on it: an Element whose kept copy
+    /// shows another node than the stored one (as stored, whatever the save
+    /// says it was): deleted, turned into anything else, or added. Who may
+    /// not open a node neither takes it off the scene nor leaves copies of it
+    /// there that only others may remove, so the whole save is refused rather
+    /// than part of it kept. A copy the stored one beats changes nothing, and
+    /// is not asked. A deleted Element that a copy brings back showing the
+    /// same node (moved in a browser while another deleted it, or deleted
+    /// long ago) stays deleted for who fails its guard: what it returns, by
+    /// id, is the deleted copy to save in place of the one sent, a version
+    /// above it so that it wins in every browser, the sender's included (the
+    /// save answers it as stale), rather than a refusal its browser would
+    /// stay stuck on.
+    fn authorize_shown(
+        &self,
+        actor: &Actor,
+        canvas: &Canvas,
+        incoming: &[Element],
+    ) -> Result<std::collections::HashMap<String, Element>, CanvasError> {
+        let stored: std::collections::HashMap<String, Element> = self
+            .store
+            .elements(&canvas.id, true)?
+            .into_iter()
+            .map(|e| (e.id.clone(), e))
+            .collect();
+        let showing = |e: &Element| {
+            (!e.deleted)
+                .then(|| shown_by(&e.data))
+                .flatten()
+                .map(str::to_string)
+        };
+        let mut nodes = std::collections::BTreeSet::new();
+        let mut restoring = Vec::new();
+        for e in incoming {
+            let before = stored.get(&e.id);
+            if !e.wins_over(before) {
+                continue;
+            }
+            let (was, is) = (before.and_then(showing), showing(e));
+            match (before, is) {
+                (_, is) if was == is => {}
+                (Some(b), Some(is)) if b.deleted && shown_by(&b.data) == Some(is.as_str()) => {
+                    restoring.push((is, b, e.version));
+                }
+                (_, is) => nodes.extend(was.into_iter().chain(is)),
+            }
+        }
+        for node in nodes {
+            if let Some(node) = self.canvas_node(canvas, &node)? {
+                self.authorize_pilot(actor, &node, canvas)?;
+            }
+        }
+        let mut held: std::collections::HashMap<String, Element> = Default::default();
+        for (node, deleted, sent) in restoring {
+            let Some(node) = self.canvas_node(canvas, &node)? else {
+                continue;
+            };
+            if self.may_pilot(actor, &node, canvas) {
+                continue;
+            }
+            // One above the copy sent, never past the ceiling: there the
+            // deleted copy wins all the same (`Element::wins_over`).
+            let version = sent
+                .max(held.get(&deleted.id).map_or(0, |h| h.version))
+                .saturating_add(1)
+                .min(MAX_VERSION);
+            let mut data = deleted.data.clone();
+            data["version"] = json!(version);
+            data["isDeleted"] = json!(true);
+            let again = Element::from_json(data).map_err(|e| CanvasError::Invalid(e.0))?;
+            held.insert(again.id.clone(), again);
+        }
+        Ok(held)
+    }
+
+    /// The node `id` of `canvas`, if it has one.
+    fn canvas_node(&self, canvas: &Canvas, id: &str) -> Result<Option<Node>, CanvasError> {
+        Ok(self.store.node(id)?.filter(|n| n.canvas_id == canvas.id))
     }
 
     /// The nodes whose Element (among `deleting`) a save deleted, and that

@@ -1,8 +1,8 @@
 // The header of a Node de canvas (design of CAN-1, decision 3 and 4): its
 // kind's icon, its name (double-click to rename), the chip of its state,
 // `harness · model` in mono, then its gestures: Terminate while it lives (red
-// on hover), Relaunch once it ended; refused, a gesture stays greyed, its
-// tooltip the sentence of the refusal. Always clickable, the node's terminal
+// on hover), Relaunch once it ended (primary, plain when refused); refused, a
+// gesture stays greyed, its tooltip the sentence of the refusal. Always clickable, the node's terminal
 // inert or not: its controls take the pointer (`pdo-node-live`), its empty
 // part lets Excalidraw select and move the node.
 import { useState, type ReactNode } from "react";
@@ -57,9 +57,12 @@ export default function NodeHeader({
   node: CanvasNode;
   /** `harness · model` of an Agent, `shell` of a Terminal. */
   harness: string | null;
-  /** Why the caller may not draw on the Canvas (renaming, Terminate); `undefined` when it may. */
+  /** Why the caller may not draw on the Canvas; `undefined` when it may. */
   actRefusal?: string;
-  /** Why the caller may not run this node (a Terminal, a folder of one's choice): Relaunch. */
+  /**
+   * Why the caller may not run this node (it holds `actRefusal`, then a Terminal, a folder of
+   * one's choice): renaming, Terminate, Relaunch. The daemon guards its session with it.
+   */
   driveRefusal?: string;
   /** A gesture is under way: its buttons wait. */
   busy: boolean;
@@ -73,7 +76,9 @@ export default function NodeHeader({
 }) {
   const [renaming, setRenaming] = useState(false);
   const Icon = node.kind === "agent" ? Bot : SquareTerminal;
-  const canAct = actRefusal === undefined;
+  // Renaming and Terminate are the node's own: who may not run it does neither.
+  const pilotRefusal = actRefusal ?? driveRefusal;
+  const canAct = pilotRefusal === undefined;
   return (
     <div
       className={cn(
@@ -114,7 +119,7 @@ export default function NodeHeader({
             icon={Square}
             className={cn("pdo-node-live", canAct && "hover:text-st-failed")}
             disabled={busy}
-            disabledReason={actRefusal}
+            disabledReason={pilotRefusal}
             onClick={onTerminate}
             data-testid="node-terminate"
           >
@@ -124,7 +129,8 @@ export default function NodeHeader({
         {node.state === "ended" && (
           <Button
             size="sm"
-            tone="primary"
+            // Greyed, Relaunch is not the main action of the node: not drawn as one.
+            tone={driveRefusal === undefined ? "primary" : "default"}
             icon={RotateCw}
             className="pdo-node-live"
             disabled={busy}

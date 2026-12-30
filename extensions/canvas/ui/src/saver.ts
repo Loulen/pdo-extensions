@@ -21,7 +21,7 @@ export interface Pending {
   files: HeldFile[];
   background: string | null;
   /** The local version of each Element sent, by id. */
-  local: Map<string, number>;
+  local: Map<string, { version: number; nonce: number }>;
 }
 
 /** Excalidraw's background when a scene has none. */
@@ -38,8 +38,12 @@ export class SceneSaver {
    * mutates its Elements in place (an image's file, its size).
    */
   private saved = new Map<string, StoredElement>();
-  /** The local version of each Element last sent (or loaded), by id. */
-  private seen = new Map<string, number>();
+  /**
+   * The local version and nonce of each Element last sent (or loaded), by id.
+   * The nonce too: past 2^53 - 1 a browser's version no longer moves (2^53 + 1
+   * is 2^53), and a change is told by its fresh nonce.
+   */
+  private seen = new Map<string, { version: number; nonce: number }>();
   private uploaded = new Set<string>();
   /** The images the daemon refused (empty, too big, not an image): not sent again. */
   private refused = new Set<string>();
@@ -49,7 +53,7 @@ export class SceneSaver {
   constructor(elements: readonly StoredElement[], fileIds: readonly string[], background: string | null) {
     for (const e of elements) {
       this.saved.set(e.id, { ...e });
-      this.seen.set(e.id, e.version);
+      this.seen.set(e.id, { version: e.version, nonce: e.versionNonce });
     }
     for (const id of fileIds) this.uploaded.add(id);
     this.background = background ?? DEFAULT_BACKGROUND;
@@ -57,11 +61,12 @@ export class SceneSaver {
 
   /** What to send for the scene `elements` (deleted ones included), `files` and `background`. */
   pending(elements: readonly StoredElement[], files: Record<string, HeldFile>, background: string | null): Pending {
-    const local = new Map<string, number>();
+    const local = new Map<string, { version: number; nonce: number }>();
     const sent: StoredElement[] = [];
     for (const e of elements) {
-      if (this.seen.get(e.id) === e.version) continue;
-      local.set(e.id, e.version);
+      const seen = this.seen.get(e.id);
+      if (seen && seen.version === e.version && seen.nonce === e.versionNonce) continue;
+      local.set(e.id, { version: e.version, nonce: e.versionNonce });
       const stored = this.saved.get(e.id);
       // Copies: what is sent is what is confirmed, whatever Excalidraw does meanwhile.
       sent.push(
@@ -102,7 +107,7 @@ export class SceneSaver {
   acknowledge(elements: readonly StoredElement[], background: string | null = null): void {
     for (const e of elements) {
       this.saved.set(e.id, { ...e });
-      this.seen.set(e.id, e.version);
+      this.seen.set(e.id, { version: e.version, nonce: e.versionNonce });
       if (typeof e.fileId === "string") this.uploaded.add(e.fileId);
     }
     if (background !== null) this.background = background;

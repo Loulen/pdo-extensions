@@ -2,7 +2,8 @@
 // and 10): under which zoom a node shows its name and state only, whether it
 // is on screen (a node off screen holds no terminal), which Elements are
 // copies of a node (pasted, duplicated, from another Canvas) that get a node
-// of their own, which deletions end a session and ask first.
+// of their own, which deletions end a session and ask first, which the caller
+// may not make.
 import type { CanvasNode } from "./api";
 import { isActive, isNodeElement, nodeIdOf } from "./nodes";
 
@@ -93,11 +94,24 @@ export function unknownElements(
 }
 
 /**
+ * The deletions this browser just made of a node's Element: one seen shown
+ * before (`before`: each node's Element as last seen), now deleted, or gone
+ * from the scene (a file opened in its place).
+ */
+function deletedNow(elements: readonly Shown[], before: ReadonlyMap<string, Shown>): NodeElement[] {
+  const present = new Set(elements.map((e) => e.id));
+  const gone = [...before.values()].filter((e) => !present.has(e.id));
+  return [...elements, ...gone].flatMap((e) => {
+    const deleted = e.isDeleted || !present.has(e.id);
+    if (!deleted || before.get(e.id)?.isDeleted !== false || !isNodeElement(e)) return [];
+    return [{ element: e.id, node: nodeIdOf(e.link)! }];
+  });
+}
+
+/**
  * The deletions this browser just made that would end a session, to confirm
- * first: an Element of a node seen shown before (`before`: each node's
- * Element as last seen), now deleted, or gone from the scene (a file opened
- * in its place), of a node holding a session that no other Element still
- * shows.
+ * first (`deletedNow`): of a node holding a session that no other Element
+ * still shows.
  */
 export function deletionsToConfirm(
   elements: readonly Shown[],
@@ -105,15 +119,32 @@ export function deletionsToConfirm(
   nodes: ReadonlyMap<string, CanvasNode>,
 ): NodeElement[] {
   const stillShown = new Set(elements.filter((e) => !e.isDeleted && isNodeElement(e)).map((e) => nodeIdOf(e.link)));
-  const present = new Set(elements.map((e) => e.id));
-  const gone = [...before.values()].filter((e) => !present.has(e.id));
-  return [...elements, ...gone].flatMap((e) => {
-    const deleted = e.isDeleted || !present.has(e.id);
-    if (!deleted || before.get(e.id)?.isDeleted !== false || !isNodeElement(e)) return [];
-    const node = nodeIdOf(e.link)!;
+  return deletedNow(elements, before).filter(({ node }) => {
     const state = nodes.get(node)?.state;
-    if (!state || !isActive(state) || stillShown.has(node)) return [];
-    return [{ element: e.id, node }];
+    return state !== undefined && isActive(state) && !stillShown.has(node);
+  });
+}
+
+/** A deletion refused, with why. */
+export interface Refused extends NodeElement {
+  refusal: string;
+}
+
+/**
+ * The deletions this browser just made (`deletedNow`) of a node the caller
+ * may not open (`refusal` says why, `undefined` when it may), whatever its
+ * state: the daemon refuses the whole save that takes it off the scene.
+ */
+export function deletionsRefused(
+  elements: readonly Shown[],
+  before: ReadonlyMap<string, Shown>,
+  nodes: ReadonlyMap<string, CanvasNode>,
+  refusal: (node: CanvasNode) => string | undefined,
+): Refused[] {
+  return deletedNow(elements, before).flatMap((deleted) => {
+    const node = nodes.get(deleted.node);
+    const why = node && refusal(node);
+    return why ? [{ ...deleted, refusal: why }] : [];
   });
 }
 

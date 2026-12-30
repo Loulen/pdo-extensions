@@ -1,9 +1,17 @@
 // The Nodes de canvas in the scene (CAN-6): the zoom under which a node shows
 // its name and state only, whether it is on screen, which Elements are copies
-// to give a node of their own, which deletions ask first.
+// to give a node of their own, which deletions ask first, which are refused.
 import { describe, expect, it } from "vitest";
 import type { CanvasNode } from "./api";
-import { COMPACT_BELOW, deletionsToConfirm, isCompact, onScreen, runningFor, unknownElements } from "./nodeScene";
+import {
+  COMPACT_BELOW,
+  deletionsRefused,
+  deletionsToConfirm,
+  isCompact,
+  onScreen,
+  runningFor,
+  unknownElements,
+} from "./nodeScene";
 
 const node = (id: string, state: CanvasNode["state"]): CanvasNode => ({
   id,
@@ -163,5 +171,33 @@ describe("how long a node runs", () => {
     expect(runningFor("2026-10-29T09:46:00Z", now)).toBe("2 h 14 min");
     expect(runningFor("2026-10-29T10:00:00Z", now)).toBe("2 h");
     expect(runningFor("2026-10-26T10:00:00Z", now)).toBe("3 d");
+  });
+});
+
+describe("deleting the Element of a node the caller may not open", () => {
+  const nodes = new Map<string, CanvasNode>([
+    ["n1", { ...node("n1", "running"), kind: "terminal" }],
+    ["n2", { ...node("n2", "not_started"), kind: "terminal" }],
+    ["n3", node("n3", "running")],
+  ]);
+  const before = new Map([element("e1", "n1"), element("e2", "n2"), element("e3", "n3")].map((e) => [e.id, e]));
+  const terminals = (n: CanvasNode) => (n.kind === "terminal" ? "Ask a Maintainer." : undefined);
+
+  it("is refused, whatever the node's state, with the refusal's sentence", () => {
+    const after = [element("e1", "n1", true), element("e2", "n2", true), element("e3", "n3", true)];
+    expect(deletionsRefused(after, before, nodes, terminals)).toEqual([
+      { element: "e1", node: "n1", refusal: "Ask a Maintainer." },
+      { element: "e2", node: "n2", refusal: "Ask a Maintainer." },
+    ]);
+  });
+
+  it("is refused when its Element left the scene too, and not for a deletion seen already", () => {
+    expect(deletionsRefused([], before, nodes, terminals).map((r) => r.element)).toEqual(["e1", "e2"]);
+    const deleted = new Map([["e1", element("e1", "n1", true)]]);
+    expect(deletionsRefused([element("e1", "n1", true)], deleted, nodes, terminals)).toEqual([]);
+  });
+
+  it("is not refused to who may open it", () => {
+    expect(deletionsRefused([element("e1", "n1", true)], before, nodes, () => undefined)).toEqual([]);
   });
 });

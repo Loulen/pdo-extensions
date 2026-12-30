@@ -5,7 +5,7 @@
   "bin": "canvas-extension",
   "ui": "canvas.js",
   "readme": "README.md",
-  "contract": "1.0",
+  "contract": "1.7",
   "hooks": ["on_event", "session_env", "session_preamble"],
   "adds": {
     "screens": ["Canvas"],
