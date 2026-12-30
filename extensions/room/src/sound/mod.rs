@@ -9,11 +9,11 @@
 //!   takes the devices with it.
 //!
 //! What a Room has is in `<data folder>/sound/<session>/`, open to this user
-//! only: `server` (the address its session was given), `asound.conf`, and the
-//! socket of a private server. The address never changes while the session
-//! lives, so what was missing or stopped comes back under a running Claude. A
-//! private server outlives the extension: its sound does not stop when PDO
-//! restarts.
+//! only: `server` (the address its session was given), `asound.conf` with the
+//! `default.conf` it reads, and the socket of a private server. The address
+//! never changes while the session lives, so what was missing or stopped comes
+//! back under a running Claude. A private server outlives the extension: its
+//! sound does not stop when PDO restarts.
 //!
 //! - `machine`: what this machine has, and lacks;
 //! - `server`: the virtual devices, on either server.

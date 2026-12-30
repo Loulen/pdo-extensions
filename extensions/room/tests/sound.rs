@@ -80,7 +80,10 @@ async fn only_the_session_of_a_room_is_given_a_sound() {
             "PULSE_SOURCE"
         ]
     );
-    assert!(common::text(Path::new(&variables["ALSA_CONFIG_PATH"])).contains("type pulse"));
+    let alsa = Path::new(&variables["ALSA_CONFIG_PATH"]);
+    let default = alsa.with_file_name("default.conf");
+    assert!(common::text(alsa).contains(default.to_str().unwrap()));
+    assert!(common::text(&default).contains("type pulse"));
     // No other user of the machine reaches it.
     let folder = pdo.sound_folder(&id);
     for folder in [&folder, folder.parent().unwrap()] {
@@ -386,6 +389,33 @@ mod heard {
         for (claude, person) in [speaker_b, claude_b] {
             assert!(claude < SILENT && person < SILENT, "the other Room");
         }
+    }
+
+    /// ALSA reads the files of the machine after the one it is given, and one of
+    /// them may set a default device: `pipewire-alsa` does, on a PC. Claude then
+    /// heard that device, not its Room.
+    #[test]
+    fn the_default_device_of_a_session_is_its_room_whatever_the_machine_sets() {
+        let Some(machine) = quiet_machine() else {
+            return;
+        };
+        let home = tempfile::tempdir().unwrap();
+        let own = "pcm.!default { type null hint { show on description \"Mine\" } }\n";
+        std::fs::write(home.path().join(".asoundrc"), own).unwrap();
+        let sounds = Sounds::new(machine, home.path().join("sound"), |_| {});
+        let id = format!("pdo-hosted-{}-default", std::process::id());
+        let mut devices = Command::new("aplay");
+        devices.arg("-L").env("HOME", home.path());
+        let of_the_machine = devices.env_remove("ALSA_CONFIG_PATH").output().unwrap();
+        let of_the_room = devices.envs(sounds.give(&id)).output().unwrap();
+        sounds.remove(&id, None);
+        let default = |listed: std::process::Output| {
+            let listed = String::from_utf8(listed.stdout).unwrap();
+            let mut lines = listed.lines().skip_while(|line| *line != "default");
+            lines.nth(1).map(|line| line.trim().to_string())
+        };
+        assert_ne!(default(of_the_machine), None, "the machine sets one");
+        assert_eq!(default(of_the_room).as_deref(), Some("Room"));
     }
 
     /// The sound server of a person, and what `pactl` says of it.
