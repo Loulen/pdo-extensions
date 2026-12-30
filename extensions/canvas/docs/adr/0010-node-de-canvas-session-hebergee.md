@@ -1,6 +1,7 @@
 # Canvas : une Node de canvas est une Session hébergée par le core, hors de tout Run
 
-> Statut : accepted (2026-10-28).
+> Statut : remplacé par ADR-0014 (la node est un Run de session, le Terminal disparaît) ; accepted du
+> 2026-10-28 au 2026-12-30.
 
 Une Node de canvas est un agent (ou un shell) qu'on pose sur un Canvas et qui vit tant qu'on ne
 l'arrête pas : pas de start ni d'end, pas d'entrée ni de sortie, un dossier de travail qui peut

@@ -33,3 +33,9 @@ Les chiffres d'un Trait en cours, pris à son lever : échantillons reçus et ga
 l'appui à la première encre (« 1st ink »), délai de l'entrée à l'image (médiane, p95), tâches longues ; montrés par le panneau « Latency measures » (par
 navigateur) et produits par le banc de latence.
 _Avoid_: stats, métriques de perf
+
+**Node de canvas**:
+Un agent posé sur un Canvas : un Élément qui affiche le terminal vivant d'un Run de session (terme du
+core) et ses gestes. Selon l'instance, il travaille dans un dossier de la machine, dans la copie d'un
+dépôt du Projet, ou dans un dossier vide à lui (ADR-0014).
+_Avoid_: Terminal (le shell, retiré), session de canvas, fenêtre
