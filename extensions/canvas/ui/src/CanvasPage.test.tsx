@@ -46,6 +46,28 @@ describe("the canvas page", () => {
     expect(within(group("__none__")).getByText("No canvas yet.")).toBeInTheDocument();
   });
 
+  it("gives its board the same way to say an error at each render", async () => {
+    const api = new FakeApi(projects);
+    const { id } = api.add("Agent cockpit", "p-pdo");
+    const given = new Set<(message: string) => void>();
+    const page = (pageShell: PageShell) => (
+      <CanvasPage
+        api={api}
+        context={{ path: id }}
+        navigate={vi.fn()}
+        shell={pageShell}
+        board={({ onError }) => {
+          given.add(onError);
+          return <div data-testid="board" />;
+        }}
+      />
+    );
+    const { rerender } = render(page(shell()));
+    await screen.findByTestId("board");
+    rerender(page(shell()));
+    expect(given.size).toBe(1);
+  });
+
   it("groups the canvases by project, then « No project »", async () => {
     const api = new FakeApi(projects);
     api.add("Scratchpad");

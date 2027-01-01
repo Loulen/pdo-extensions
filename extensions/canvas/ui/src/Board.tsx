@@ -242,8 +242,8 @@ export default function Board({
     );
   }, [api, canvas.id, onError]);
 
+  useEffect(loadNodes, [loadNodes]);
   useEffect(() => {
-    loadNodes();
     let live = true;
     void api.harnesses().then((c) => live && setCatalog(c));
     void api.projects().then((projects) => {
@@ -252,7 +252,7 @@ export default function Board({
     return () => {
       live = false;
     };
-  }, [api, canvas.project_id, loadNodes]);
+  }, [api, canvas.project_id]);
 
   // Load the scene and its images, once per Canvas (the page keys this
   // component by its id).

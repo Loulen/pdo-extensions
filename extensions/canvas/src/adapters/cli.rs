@@ -367,10 +367,19 @@ impl Client<'_> {
         }
     }
 
+    /// The node the command is run from, by its Actor or its folder.
+    fn caller_node(&self) -> Result<Value, Failure> {
+        let from = self
+            .cwd
+            .map(|cwd| format!("?cwd={}", encode(&cwd.to_string_lossy())))
+            .unwrap_or_default();
+        self.call(Method::GET, &format!("/caller/node{from}"), None)
+    }
+
     /// Refuses a path for a caller that may not read it: a node that does not
     /// work in a folder of the daemon's machine; `instead`: what it runs.
     fn on_this_machine(&self, instead: &str) -> Result<(), Failure> {
-        match self.call(Method::GET, "/caller/node", None) {
+        match self.caller_node() {
             Ok(node) if node["place"]["kind"] != "folder" => Err(Failure::usage(format!(
                 "files are on PDO's machine, which may not be yours: {instead}"
             ))),
@@ -525,15 +534,13 @@ fn view(client: &Client, arguments: &Arguments) -> Result<Output, Failure> {
         [reference] => client.find(reference, false)?,
         // From a node: its own Canvas.
         [] => {
-            let node = client
-                .call(Method::GET, "/caller/node", None)
-                .map_err(|f| Failure {
-                    message: format!(
-                        "{}: `pdo ext canvas view <canvas>` (`pdo ext canvas list` lists them)",
-                        f.message
-                    ),
-                    ..f
-                })?;
+            let node = client.caller_node().map_err(|f| Failure {
+                message: format!(
+                    "{}: `pdo ext canvas view <canvas>` (`pdo ext canvas list` lists them)",
+                    f.message
+                ),
+                ..f
+            })?;
             client.call(
                 Method::GET,
                 &format!("/canvases/{}", text(&node, "canvas_id")),
@@ -1029,14 +1036,12 @@ fn image(client: &Client, arguments: &Arguments) -> Result<Output, Failure> {
     };
     let node = match &arguments.node {
         Some(reference) => client.find_node(reference, arguments.canvas.as_deref())?,
-        None => client
-            .call(Method::GET, "/caller/node", None)
-            .map_err(|f| Failure {
-                message: "this call does not come from a canvas node: name the one the image was \
+        None => client.caller_node().map_err(|f| Failure {
+            message: "this call does not come from a canvas node: name the one the image was \
                           sent to, `pdo ext canvas image <file> --node <node>`"
-                    .to_string(),
-                ..f
-            })?,
+                .to_string(),
+            ..f
+        })?,
     };
     let raw = client.raw(
         Method::GET,

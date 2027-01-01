@@ -307,7 +307,7 @@ async fn a_node_away_from_the_machine_gets_the_command_that_fetches_the_image() 
         assert!(file.starts_with("selection-") && file.ends_with(".png"));
         assert_eq!(
             host.typed(&node)[0].1,
-            format!("[image: `pdo ext canvas image {file} > /tmp/{file}`] ")
+            format!("[image: `pdo ext canvas image {file} --node {node} > /tmp/{file}`] ")
         );
 
         // What the command reads: the image as it was sent.

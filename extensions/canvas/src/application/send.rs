@@ -113,7 +113,7 @@ impl App {
         let path = view.place.on_the_machine().then_some(kept.path);
         let line = match &path {
             Some(path) => typed_line(path),
-            None => fetched_line(&kept.file),
+            None => fetched_line(&view.id, &kept.file),
         };
         if let Err(error) = gesture(self.host.type_in_session(actor, &view.id, &line)).await {
             self.sends.discard(&view.id, &kept.file);

@@ -110,6 +110,8 @@ export default function CanvasPage({ context, navigate, shell, api = httpApi, bo
     [],
   );
   const fail = useCallback((e: unknown) => toast(message(e), "error"), []);
+  // One for the life of the page: the board reads its nodes again when it changes.
+  const sayError = useCallback((text: string) => void toast(text, "error"), []);
 
   // Why a creation is refused, by Projet (`""`: outside any), asked of the
   // daemon for each target the page offers; unknown, the gesture stays
@@ -398,7 +400,7 @@ export default function CanvasPage({ context, navigate, shell, api = httpApi, bo
             <BoardSlot key={current.id}>{renderBoard({
                 api,
                 canvas: current,
-                onError: (m) => toast(m, "error"),
+                onError: sayError,
                 onOpenCanvas: (id) => show({ kind: "canvas", id }),
               })}</BoardSlot>
           </Suspense>

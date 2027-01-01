@@ -25,6 +25,7 @@
 //! [`Host::hosted_path_refused`]: pdo_extension_kit::Host::hosted_path_refused
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use pdo_extension_kit::serde_json::json;
 use pdo_extension_kit::{
@@ -358,6 +359,19 @@ fn session_of<'a>(actor: &Actor, sessions: &'a [HostedSession]) -> Option<&'a Ho
         }
         _ => None,
     }
+}
+
+/// The session among `sessions` whose own folder (a copy of a repository, an
+/// empty one) holds `cwd`. On a Runner, the core names the folder of a Run
+/// after its id, wherever it is; the daemon knows no more of its path.
+fn session_in<'a>(cwd: &Path, sessions: &'a [HostedSession]) -> Option<&'a HostedSession> {
+    sessions.iter().find(|s| {
+        let own = !Place::of(&s.folder, None).on_the_machine();
+        own && s
+            .run_id
+            .as_deref()
+            .is_some_and(|run| cwd.components().any(|c| c.as_os_str() == run))
+    })
 }
 
 /// `name` as the core takes the name of a session or of what opened it: its
@@ -709,14 +723,18 @@ impl App {
     }
 
     /// The node the session `actor` acts from holds: a node's agent calling the
-    /// CLI. `NotFound` for any other caller.
-    pub fn caller_node(&self, actor: &Actor) -> Result<NodeView, CanvasError> {
+    /// CLI. Without an extension that names it, the core gives the local
+    /// operator for it: the node is then the one whose own folder holds `cwd`,
+    /// the folder of the call. `NotFound` for any other caller.
+    pub fn caller_node(&self, actor: &Actor, cwd: Option<&Path>) -> Result<NodeView, CanvasError> {
         let sessions = self.host.hosted_sessions();
-        let session = session_of(actor, &sessions).ok_or_else(|| {
-            CanvasError::NotFound(
-                "this call does not come from a canvas node: name the canvas".into(),
-            )
-        })?;
+        let session = session_of(actor, &sessions)
+            .or_else(|| session_in(cwd?, &sessions))
+            .ok_or_else(|| {
+                CanvasError::NotFound(
+                    "this call does not come from a canvas node: name the canvas".into(),
+                )
+            })?;
         self.node(actor, &session.key)
     }
 
@@ -1263,7 +1281,7 @@ fn sight_text(works: &Place) -> String {
              image file to see what is drawn. Without `--out -`, the file would be on another \
              machine than yours.",
             "`pdo ext canvas view --zone x,y,w,h --out - > /tmp/zone.png`",
-            "a command `pdo ext canvas image <file> > /tmp/<file>`, for a selection of the canvas: \
+            "a command `pdo ext canvas image <file> --node <node> > /tmp/<file>`, for a selection of the canvas: \
              run it, then read the image file it writes",
         )
     };
@@ -1434,7 +1452,7 @@ mod tests {
             for needle in [
                 "`pdo ext canvas view --out - > /tmp/canvas.png`",
                 "`pdo ext canvas view --zone x,y,w,h --out - > /tmp/zone.png`",
-                "`pdo ext canvas image <file> > /tmp/<file>`",
+                "`pdo ext canvas image <file> --node <node> > /tmp/<file>`",
             ] {
                 assert!(text.contains(needle), "{needle} in {text}");
             }

@@ -107,6 +107,45 @@ describe("the form of a node where no folder may be chosen", () => {
     expect(screen.getByTestId("node-header")).toHaveTextContent("atlas-api@develop");
   });
 
+  it("keeps the branches read when a node is posed and the Project is read again", async () => {
+    const { api, canvas } = hosted();
+    const node = api.addNode(canvas.id);
+    const board = (project: Project, posed: boolean) => (
+      <NodeBoard api={api} project={project}>
+        {posed && <NodeCard nodeId={node.id} />}
+      </NodeBoard>
+    );
+    // The board is there first, then the node is posed on it.
+    const { rerender } = render(board(ATLAS, false));
+    rerender(board(ATLAS, true));
+    const from = () => screen.getByRole("button", { name: "From branch" });
+    await waitFor(() => expect(from()).toHaveTextContent("main"));
+    // The same Project, as another answer of the core.
+    rerender(board(structuredClone(ATLAS), true));
+    await act(async () => {});
+    expect(from()).toHaveTextContent("main");
+    expect(screen.getByTestId("node-place")).toHaveTextContent("cut from main.");
+    const user = userEvent.setup();
+    await user.click(from());
+    expect(screen.getByRole("option", { name: /release-2/ })).toBeInTheDocument();
+    expect(api.calls.filter((call) => call.startsWith("branches"))).toHaveLength(1);
+  });
+
+  it("reads the branches again once the Project fixes another one", async () => {
+    const { api, canvas } = hosted();
+    const node = api.addNode(canvas.id);
+    const board = (project: Project) => (
+      <NodeBoard api={api} project={project}>
+        <NodeCard nodeId={node.id} />
+      </NodeBoard>
+    );
+    const { rerender } = render(board(ATLAS));
+    await waitFor(() => expect(screen.getByRole("button", { name: "From branch" })).toHaveTextContent("main"));
+    rerender(board({ ...ATLAS, source_branches: [{ path: "/srv/code/atlas-web", branch: "release-2" }] }));
+    await waitFor(() => expect(api.calls).toContain("branches /srv/code/atlas-web release-2"));
+    await waitFor(() => expect(screen.getByTestId("node-place")).toHaveTextContent("cut from main."));
+  });
+
   it("starts without a repository, in an empty folder", async () => {
     const { api, canvas } = hosted();
     const node = api.addNode(canvas.id);
@@ -130,6 +169,7 @@ describe("the form of a node where no folder may be chosen", () => {
     const node = api.addNode(canvas.id);
     render(<Card api={api} id={node.id} project={project} />);
     expect(screen.getByTestId("node-folder-empty")).toHaveTextContent("An empty folder of its own");
+    expect(screen.getByTestId("node-folder-empty").querySelector("svg.lucide-folder-open")).toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "Folder" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Repository" })).not.toBeInTheDocument();
     expect(screen.getByTestId("node-place")).toHaveTextContent("It works in an empty folder of its own, on a Runner.");

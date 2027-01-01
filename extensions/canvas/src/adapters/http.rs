@@ -470,9 +470,19 @@ async fn counter(State(app): State<Arc<App>>, caller: Caller) -> Answer {
     ok(app.counter(&actor(caller))?)
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct CallerQuery {
+    /// The folder the call is made from.
+    cwd: Option<std::path::PathBuf>,
+}
+
 /// The node the caller's session holds: a node's agent asking for its own.
-async fn caller_node(State(app): State<Arc<App>>, caller: Caller) -> Answer {
-    ok(app.caller_node(&actor(caller))?)
+async fn caller_node(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+    Query(query): Query<CallerQuery>,
+) -> Answer {
+    ok(app.caller_node(&actor(caller), query.cwd.as_deref())?)
 }
 
 /// The Agent nodes a selection may go to.

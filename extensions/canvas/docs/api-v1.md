@@ -74,7 +74,7 @@ quelqu'un.
 | `POST /v1/nodes/{id}/relaunch` | relance une node terminée (409 sinon) ; une session ouverte sans la Garde de pilotage que la node demande est oubliée puis rouverte, gardée, comme une session `outdated` | `update`, et l'action de `canvas/machine` qu'elle demande |
 | `POST /v1/nodes/{id}/resume` `{answer?}` | reprend une node mise de côté, avec la réponse donnée à son agent (409 si elle ne l'est pas) | `update`, et sa Garde de pilotage |
 | `POST /v1/nodes/{id}/copy` `{canvas_id}` | pose sur `canvas_id` une copie de la node, non démarrée (201) | `read` de son Canvas ; sur `canvas_id`, comme la pose |
-| `GET /v1/caller/node` | la node d'où vient l'appel (son agent), 404 d'ailleurs | `read` de son Canvas |
+| `GET /v1/caller/node` | la node d'où vient l'appel (son agent), 404 d'ailleurs ; `?cwd=` : le dossier de l'appel | `read` de son Canvas |
 | `GET /v1/counter` | le compteur de l'icône « Canvas » pour l'appelant (`PageCounter` du core) | aucune |
 | `GET /v1/send-targets` | les nodes qui tournent des Canvas actifs lisibles, chacune avec `canvas_name` (voir « Envoyer à la node ») | `read` de chaque Canvas, et la Garde de pilotage de chaque node (un refus la cache) |
 | `POST /v1/nodes/{id}/send[?name=<nom>]` | une image, corps brut : gardée, une ligne qui la donne déposée dans l'invite de la node, non soumise : `{file, path, node}` | `read` de son Canvas, et sa Garde de pilotage ; le core demande `session` × `type` |
@@ -200,8 +200,10 @@ Node de canvas, où il travaille, comment voir son Canvas (`pdo ext canvas view`
 `--out -` quand il n'est pas sur la machine de PDO), où publier ses Artefacts live
 (`$PDO_LIVE_DIR`) et comment poser une question (le dialogue de son harnais déclare l'attente) ; son environnement (`session_env`) porte `PDO_CANVAS_NODE` et
 `PDO_CANVAS_ID`. `GET /v1/caller/node` reconnaît la node d'un appel quand l'extension d'identité
-nomme son Acteur `<utilisateur>@<id de la session>` (`iam`) ; sinon, le préambule donne l'id du
-Canvas.
+nomme son Acteur `<utilisateur>@<id de la session>` (`iam`) ; sinon, à `?cwd=`, le dossier de
+l'appel, quand il est dans la copie ou le dossier vide de la node (la CLI le donne). `cwd` désigne
+la node et n'ajoute aucun Droit : l'Acteur de l'appel doit pouvoir lire son Canvas. Le préambule
+donne aussi l'id du Canvas.
 
 ## Envoyer à la node
 
@@ -216,8 +218,8 @@ premiers octets ; 32 Mo au plus). Le démon la garde dans le dossier de données
 dépose dans l'invite de la node, par `type_in_session` de l'Hôte (sans Entrée), une ligne suivie
 d'une espace. Pour une node dans un dossier de la machine de PDO, c'est son chemin absolu, entre apostrophes s'il contient autre chose que des
 caractères simples (comme un terminal écrit un fichier qu'on y dépose) ; pour toute autre, la
-commande qui écrit l'image là où l'agent travaille (``[image: `pdo ext canvas image <file> >
-/tmp/<file>`]``), et `path` est `null`. Réponse : `{file, path, node}`.
+commande qui écrit l'image là où l'agent travaille (``[image: `pdo ext canvas image <file> --node
+<id> > /tmp/<file>`]``), et `path` est `null`. Réponse : `{file, path, node}`.
 
 - 400 : pas une image ; 404 : node inconnue ; 409 : la node n'a pas démarré,
   est mise de côté ou terminée, son Canvas est à la Corbeille, ou le core n'a pas pu écrire.

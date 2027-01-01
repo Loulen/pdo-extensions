@@ -56,12 +56,13 @@ pub fn file_stem(name: Option<&str>) -> String {
     }
 }
 
-/// The line laid in the input of a node that does not work in a folder of the
-/// daemon's machine, where no path of it is read: the command that writes the
-/// image `file` where the agent is, and the file it writes, then a space for
-/// what the person types next. No Enter.
-pub fn fetched_line(file: &str) -> String {
-    format!("[image: `pdo ext canvas image {file} > /tmp/{file}`] ")
+/// The line laid in the input of the node `id` when it does not work in a
+/// folder of the daemon's machine, where no path of it is read: the command
+/// that writes the image `file` where the agent is, and the file it writes,
+/// then a space for what the person types next. No Enter. The command names
+/// the node by its id: the daemon may not know which node a call comes from.
+pub fn fetched_line(id: &str, file: &str) -> String {
+    format!("[image: `pdo ext canvas image {file} --node {id} > /tmp/{file}`] ")
 }
 
 /// Whether `name` is the file of an image sent, as [`file_stem`] and
@@ -117,8 +118,8 @@ mod tests {
     #[test]
     fn an_image_to_fetch_is_laid_as_its_command() {
         assert_eq!(
-            fetched_line("selection-1a2b.png"),
-            "[image: `pdo ext canvas image selection-1a2b.png > /tmp/selection-1a2b.png`] "
+            fetched_line("n1", "selection-1a2b.png"),
+            "[image: `pdo ext canvas image selection-1a2b.png --node n1 > /tmp/selection-1a2b.png`] "
         );
     }
 

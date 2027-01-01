@@ -44,6 +44,12 @@ Runner), on passe par la sortie et l'entrée standard : `view --out -`, `export 
 `send <node> -`, `image <file>`. Depuis une node qui ne travaille pas dans un dossier de cette
 machine, un chemin est refusé (code 2) et le message donne la forme à écrire.
 
+Le démon reconnaît la node d'où vient une commande à l'Acteur de l'appel, quand l'extension
+d'identité (`iam`) nomme l'agent par sa session ; sinon au dossier courant, quand c'est celui de la
+node (sa copie d'un dépôt, son dossier vide) ou un dossier dedans. Sans extension d'identité, une
+commande lancée d'ailleurs (`/tmp`) n'est donc celle d'aucune node : elle demande le Canvas ou la
+node, et un chemin y désigne un fichier de la machine de PDO.
+
 ## Voir et exporter un Canvas
 
 `view` écrit le PNG de l'Image du Canvas (CONTEXT.md : la dernière version de scène qu'un navigateur
@@ -75,9 +81,8 @@ Canvas (`Funnel.png`) ; `--out` donne un dossier ou un fichier, `--out -` écrit
 sortie standard. Un `.excalidraw` s'ouvre dans un Canvas par le menu d'Excalidraw (Open), qui en
 recrée les Éléments et les images.
 
-`view` sans Canvas, depuis une Node de canvas, rend le Canvas de cette
-node : le démon la reconnaît à l'Acteur de l'appel quand l'extension d'identité nomme l'agent d'une
-Session hébergée par sa session (`iam`). D'ailleurs, il demande le Canvas (code 4).
+`view` sans Canvas, depuis une Node de canvas, rend le Canvas de cette node (reconnue comme dit plus
+haut). D'ailleurs, il demande le Canvas (code 4).
 
 ## Les nodes
 
@@ -124,8 +129,9 @@ depuis le dossier courant ; `-` lit l'image sur l'entrée standard, nommée par 
 
 La ligne est le chemin absolu de l'image pour une node dans un dossier de la machine de PDO. Pour
 toute autre, c'est la commande qui l'écrit là où l'agent travaille :
-``[image: `pdo ext canvas image tasks-1a2b3c4d5e6f.png > /tmp/tasks-1a2b3c4d5e6f.png`]``. `image`
-écrit l'image sur la sortie standard ; `--node` la désigne hors de la node.
+``[image: `pdo ext canvas image tasks-1a2b3c4d5e6f.png --node 9b1e… > /tmp/tasks-1a2b3c4d5e6f.png`]``.
+`image` écrit l'image sur la sortie standard ; `--node` nomme la node qui l'a reçue, celle d'où vient
+la commande sans lui.
 
 ```text
 $ pdo ext canvas send Infra ./tasks.png

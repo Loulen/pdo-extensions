@@ -46,29 +46,35 @@ export interface Branches {
   read(repository: string): void;
 }
 
+const NONE_READ: Branches["known"] = new Map();
+
 /** The branches of the repositories of `project`: those of its started copies at once, any other when asked. */
 export function useBranches(
   api: Pick<Api, "branches">,
   project: Project | null,
   nodes: ReadonlyMap<string, CanvasNode>,
 ): Branches {
-  const [known, setKnown] = useState<Branches["known"]>(new Map());
-  const asked = useRef(new Set<string>());
+  // What the answers depend on: the same Projet read again keeps them, another
+  // one, or another branch it fixes, has its own.
+  const of = JSON.stringify([project?.id ?? null, project?.source_branches ?? []]);
+  const current = useRef(project);
+  current.current = project;
+  const [held, setHeld] = useState<{ of: string; known: Branches["known"] }>({ of, known: NONE_READ });
+  const asked = useRef({ of, repositories: new Set<string>() });
   const read = useCallback(
     (repository: string) => {
-      if (asked.current.has(repository)) return;
-      asked.current.add(repository);
-      void api
-        .branches(repository, fixedBranch(project, repository))
-        .then((list) => setKnown((held) => new Map(held).set(repository, list)));
+      if (asked.current.of !== of) asked.current = { of, repositories: new Set() };
+      if (asked.current.repositories.has(repository)) return;
+      asked.current.repositories.add(repository);
+      void api.branches(repository, fixedBranch(current.current, repository)).then((list) => {
+        // An answer for what the Projet was is dropped.
+        if (asked.current.of !== of) return;
+        setHeld((held) => ({ of, known: new Map(held.of === of ? held.known : NONE_READ).set(repository, list) }));
+      });
     },
-    [api, project],
+    [api, of],
   );
-  // Another Projet may fix another branch: read again.
-  useEffect(() => {
-    asked.current.clear();
-    setKnown((held) => (held.size ? new Map() : held));
-  }, [read]);
+  const known = held.of === of ? held.known : NONE_READ;
   useEffect(() => {
     for (const node of nodes.values()) {
       const repository = node.session ? repositoryOf(node, project) : null;

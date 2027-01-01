@@ -7,7 +7,7 @@
 // of the refusal in its tooltip). The focus lands on the prompt; Enter starts
 // it, Shift+Enter goes to the line. A refusal shows in the frame.
 import { useEffect, useMemo, useRef, useState, type HTMLAttributes, type KeyboardEvent, type ReactNode } from "react";
-import { FolderGit2, GitBranch, Lock, Play, TriangleAlert } from "lucide-react";
+import { FolderGit2, FolderOpen, GitBranch, Lock, Play, TriangleAlert } from "lucide-react";
 import { Button, Kbd, Segmented, Select, TextArea, TextInput, Tooltip, type SelectOption } from "@pdo/extension-ui";
 import type { CanvasNode, HarnessCatalog, RepoBranches } from "./api";
 import type { Branches } from "./useNodeReads";
@@ -159,6 +159,7 @@ export default function NodeForm({
           <div className="min-w-0">
             <Label>Folder</Label>
             <Fixed aria-label={`Folder: ${EMPTY_FOLDER}`} data-testid="node-folder-empty">
+              <FolderOpen size={11} className="shrink-0" aria-hidden />
               <span className="truncate">{EMPTY_FOLDER}</span>
             </Fixed>
           </div>

@@ -688,7 +688,7 @@ async fn away_from_the_machine_an_agent_reads_and_sends_through_the_standard_str
     assert!(file.starts_with("sketch-"), "{file}");
     assert_eq!(
         cli.host.typed(id)[0].1,
-        format!("[image: `pdo ext canvas image {file} > /tmp/{file}`] ")
+        format!("[image: `pdo ext canvas image {file} --node {id} > /tmp/{file}`] ")
     );
     let read = cli.run_as(agent.clone(), &["image", file]).await.ok();
     assert_eq!(read.bytes, png);
@@ -712,6 +712,67 @@ async fn away_from_the_machine_an_agent_reads_and_sends_through_the_standard_str
         assert_eq!(refused.code, 2, "{args:?}");
         assert!(refused.stderr.contains(instead), "{}", refused.stderr);
     }
+}
+
+/// Without an extension that names the agents, the core gives the local operator
+/// for the one of a node: the folder of the call tells its node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_no_extension_names_is_known_by_its_folder() {
+    let folder = tempfile::tempdir().unwrap();
+    let cli = Cli::new(folder.path());
+    cli.host.refuse_paths(true);
+    cli.host.repository("prj-1", "/code/app");
+    for (name, project) in [("Cockpit", Some("prj-1")), ("Scratch", None)] {
+        let canvas = cli.api.canvas(name, project).await;
+        common::draw(&cli.api, &canvas).await;
+        let node = cli
+            .run(&["node", "create", name, "--start", "--json"])
+            .await
+            .ok()
+            .json();
+        let id = node["id"].as_str().unwrap();
+        let run = node["session"]["run_id"].as_str().unwrap();
+        // Where its Runner has it, a path the daemon does not know.
+        let copy = format!("/srv/runner one/{run}/.pdo/runs/{run}/worktree/src");
+        let copy = std::path::Path::new(&copy);
+
+        let seen = cli.run_in(copy, &["view", "--out", "-"]).await.ok();
+        assert!(seen.bytes.starts_with(b"\x89PNG"), "{:?}", seen.stdout);
+        assert!(seen.stderr.contains(name), "{}", seen.stderr);
+        for (args, instead) in [
+            (vec!["view"], "view --out - > <file.png>"),
+            (vec!["view", name, "--out", "shot.png"], "view --out - >"),
+            (vec!["export", name, "--format", "png"], "--out - > <file>"),
+            (vec!["send", id, "shot.png"], "send <node> - < <image>"),
+        ] {
+            let refused = cli.run_in(copy, &args).await;
+            assert_eq!(refused.code, 2, "{args:?}: {}", refused.stderr);
+            assert!(refused.stderr.contains(instead), "{}", refused.stderr);
+        }
+
+        // The command laid in its prompt, as it is, from anywhere.
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR-sketch".to_vec();
+        let mut send = CliInvocation::new(
+            vec!["send".into(), id.into(), "-".into()],
+            "",
+            Actor::LocalOperator,
+        );
+        send.stdin = png.clone();
+        cli.invoke(send).await.ok();
+        let line = cli.host.typed(id)[0].1.clone();
+        let command = line
+            .strip_prefix("[image: `pdo ext canvas ")
+            .and_then(|rest| rest.split_once(" > /tmp/"))
+            .unwrap_or_else(|| panic!("{line}"))
+            .0;
+        let args: Vec<&str> = command.split(' ').collect();
+        for cwd in [copy, std::path::Path::new("/tmp")] {
+            assert_eq!(cli.run_in(cwd, &args).await.ok().bytes, png, "{line}");
+        }
+    }
+    // Any other folder is no node's.
+    let elsewhere = cli.run_in(folder.path(), &["view"]).await;
+    assert_eq!(elsewhere.code, 4, "{}", elsewhere.stderr);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
