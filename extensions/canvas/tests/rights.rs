@@ -67,10 +67,10 @@ async fn a_reader_opens_read_only() {
         canvas["rights"],
         json!({
             "write": false, "trash": false, "restore": false, "purge": false,
-            "open_terminal": false, "choose_folder": false,
+            "choose_folder": false,
             "refusals": {
                 "write": sentence, "trash": sentence, "restore": sentence, "purge": sentence,
-                "open_terminal": sentence, "choose_folder": sentence,
+                "choose_folder": sentence,
             },
         })
     );
@@ -150,7 +150,6 @@ async fn purging_takes_the_right_to_delete() {
         trashed["rights"]["refusals"],
         json!({
             "purge": refused_in("prj-1"),
-            "open_terminal": refused_in("prj-1"),
             "choose_folder": refused_in("prj-1"),
         }),
         "only the rights refused have a sentence"

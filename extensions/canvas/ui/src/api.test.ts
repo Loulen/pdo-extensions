@@ -47,11 +47,40 @@ describe("the client of the canvas API", () => {
   });
 
   it("gives the sentence of a right refused, the generic one when the daemon gave none", () => {
-    const rights = { write: false, trash: true, restore: true, purge: false, open_terminal: true, choose_folder: true };
+    const rights = { write: false, trash: true, restore: true, purge: false, choose_folder: true };
     expect(refusalOf({ rights: { ...rights, refusals: { write: "You can't edit canvases." } } }, "write")).toBe(
       "You can't edit canvases.",
     );
     expect(refusalOf({ rights }, "purge")).toBe(GENERIC_REFUSAL);
     expect(refusalOf({ rights }, "trash")).toBeUndefined();
+  });
+
+  it("reads a Run, a repository's branches and a last screen of the core, and nothing of what it refuses", async () => {
+    answer(200, { status: "waiting_for_runner", queue_rank: 2 });
+    expect(await httpApi.run("run 1")).toMatchObject({ queue_rank: 2 });
+    expect(fetch).toHaveBeenLastCalledWith("/runs/run%201", undefined);
+    answer(200, { branches: [] });
+    await httpApi.branches("/code/a b", "develop");
+    expect(fetch).toHaveBeenLastCalledWith("/repos/branches?path=%2Fcode%2Fa+b&fixed=develop", undefined);
+    answer(200, { content: "> ", source: "snapshot" });
+    expect(await httpApi.lastScreen("r1")).toBe("> ");
+    expect(fetch).toHaveBeenLastCalledWith("/runs/r1/nodes/__session__/pane?iter=1", undefined);
+    answer(200, { content: "", source: "unavailable" });
+    expect(await httpApi.lastScreen("r1")).toBeNull();
+
+    answer(403, { error: "operation_refused" });
+    expect(await httpApi.run("r1")).toBeNull();
+    expect(await httpApi.branches("/code/a")).toBeNull();
+    expect(await httpApi.lastScreen("r1")).toBeNull();
+    expect(await httpApi.projects()).toEqual([]);
+  });
+
+  it("resumes a node with an answer, or without one", async () => {
+    answer(200, {});
+    await httpApi.resumeNode("n1", "Both");
+    expect(fetch).toHaveBeenLastCalledWith(
+      "/ext/canvas/v1/nodes/n1/resume",
+      expect.objectContaining({ method: "POST", body: JSON.stringify({ answer: "Both" }) }),
+    );
   });
 });

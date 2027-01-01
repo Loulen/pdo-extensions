@@ -1,22 +1,21 @@
 // The client of the HTTP API of canvas (`/ext/canvas/v1`,
 // extensions/canvas/src/adapters/http.rs, docs/api-v1.md), its WebSockets
 // (extensions/canvas/src/adapters/live.rs), and the reads of the core's API it
-// needs (`/projects`).
+// needs (`/projects`, `/settings`, the branches of a repository, where the Run of a
+// node stands and the last screen of its session).
 import { openProbedSocket, type ProbedSocket } from "@pdo/extension-ui";
 
 /** The sentence a refusal shows when the extension of rights gave none: the core's. */
 export const GENERIC_REFUSAL = "You don't have the rights to do this.";
 
 /** The rights of a Canvas, by name. */
-export type RightName = "write" | "trash" | "restore" | "purge" | "open_terminal" | "choose_folder";
+export type RightName = "write" | "trash" | "restore" | "purge" | "choose_folder";
 
 export interface Rights {
   write: boolean;
   trash: boolean;
   restore: boolean;
   purge: boolean;
-  /** Pose a Terminal node (`canvas/machine` × `open_terminal`). */
-  open_terminal: boolean;
   /** Start a node out of the default folder (`canvas/machine` × `choose_folder`). */
   choose_folder: boolean;
   /**
@@ -38,7 +37,8 @@ export interface NodeCounts {
   awaiting: number;
 }
 
-export type NodeKind = "agent" | "terminal";
+/** What a node is: an agent, and nothing else. */
+export type NodeKind = "agent";
 export type NodeState = "not_started" | "starting" | "running" | "awaiting_user" | "ended";
 
 /** How an Agent is launched: `null`, the instance's default. */
@@ -49,23 +49,67 @@ export interface NodeConfig {
   prompt: string | null;
 }
 
+/** The copy of a repository of the Projet a node works in, where no folder is. */
+export interface CopyChoice {
+  /** `null`: the primary one. */
+  repository: string | null;
+  /** The branch its own is cut from; `null`: the default one. */
+  branch: string | null;
+  /** In an empty folder rather than in a copy. */
+  no_repository: boolean;
+}
+
+/** Where a node works, or would at its next start. */
+export type Place =
+  /** A folder of the daemon's machine, used as it is; `null`: the default one. */
+  | { kind: "folder"; path: string | null }
+  /** Its own copy of a repository (`null`: the primary one), on a branch cut from `branch` (`null`: the default one). */
+  | { kind: "copy"; repository: string | null; branch: string | null }
+  /** An empty folder of its own. */
+  | { kind: "empty" };
+
+/** A session that gave its place back while it waited for someone. */
+export interface SetAside {
+  since: string;
+  /** `waiting`: its resume was asked, no Runner has a place. */
+  phase: "set_aside" | "waiting" | "resuming";
+  runner_name?: string;
+  /** The Runner it resumes on, while `resuming`. */
+  resuming_on?: string;
+  /** Whether an answer is kept for its agent. */
+  answered?: boolean;
+  /** Why its last resume was refused. */
+  refusal?: string;
+}
+
 /** A Node de canvas (`/ext/canvas/v1/nodes/{id}`): its session is the core's. */
-export interface CanvasNode {
+export interface CanvasNode extends CopyChoice {
   id: string;
   canvas_id: string;
   kind: NodeKind;
   name: string;
-  /** The folder chosen out of the default; `null`: the default one. */
+  /** The folder chosen out of the default; `null`: the default one, or none may be chosen. */
   folder: string | null;
+  place: Place;
   config: NodeConfig;
   state: NodeState;
   session: {
-    /** What its terminal is opened by (`pdo-hosted-…`). */
+    /** What its terminal is opened by. */
     id: string;
-    cwd: string;
+    /** The Run that executes it; `null` for one of before the nodes were Runs. */
+    run_id: string | null;
+    /** The folder of the daemon's machine it works in; `null` anywhere else. */
+    cwd: string | null;
     started_by: unknown;
     end_reason: "terminated" | "exited" | null;
     wait_message: string | null;
+    /** Why it has no place yet: to start, or to resume once set aside. */
+    waiting: { reason: string; remedy?: string } | null;
+    set_aside: SetAside | null;
+    /** It ended, and its relaunch opens a new conversation where the host now puts it. */
+    outdated: boolean;
+    /** It ended because of the update that made the nodes Runs. */
+    stopped_by_update: boolean;
     terminal_zoom: number;
     /** When it was opened: how long it has been running. */
     started_at: string;
@@ -81,15 +125,16 @@ export interface CanvasNode {
 /** An Agent node a selection may go to (`GET /v1/send-targets`): a running one of a readable Canvas. */
 export type SendTarget = CanvasNode & { canvas_name: string };
 
-/** What a send did: the image kept, its path waiting in the node's prompt. */
+/** What a send did: the image kept, how to read it waiting in the node's prompt. */
 export interface Sent {
-  path: string;
+  file: string;
+  /** Its path, for a node that works on the daemon's machine; `null`: read by a command. */
+  path: string | null;
   node: CanvasNode;
 }
 
 /** What a node's form sends: each field given replaces the stored one. */
-export interface NodeForm {
-  kind?: NodeKind;
+export interface NodeForm extends Partial<CopyChoice> {
   name?: string;
   /** `null`: the default folder. */
   folder?: string | null;
@@ -131,6 +176,11 @@ export interface Canvas {
   trashed_by: string | null;
   link: string;
   rights: Rights;
+  /**
+   * Why no node works in a folder of the daemon's machine; `null`: one may.
+   * It then works in its own copy of a repository, or in an empty folder.
+   */
+  machine_folder_refused: string | null;
   nodes: NodeCounts;
 }
 
@@ -170,8 +220,33 @@ export interface Saved {
 export interface Project {
   id: string;
   name: string;
+  /** The paths of its repositories. */
   members: string[];
   primary_repo?: string;
+  /** The branch its Runs start from, by repository that fixes one. */
+  source_branches?: { path: string; branch: string }[];
+}
+
+/** The branches of a repository, and the one a copy is cut from when none is named. */
+export interface RepoBranches {
+  branches: { name: string; kind: "local" | "remote" }[];
+  default_source?: {
+    /** `origin/main`, or a local branch. */
+    name: string;
+    /** The local branch of the same name, if there is one. */
+    local: string | null;
+  } | null;
+}
+
+/** Where the Run of a node stands (`GET /runs/{id}`), what canvas reads of it. */
+export interface RunStanding {
+  status: string;
+  /** Its place in the line of a Runner, `1` the next to start. */
+  queue_rank?: number;
+  /** What its Runner does before its agent starts. */
+  preparation?: { runner_name: string; phase: "cloning" | "provisioning"; no_repo?: boolean } | null;
+  /** Its place in the line to resume once set aside. */
+  set_aside?: { queue_rank?: number } | null;
 }
 
 /** An error answer of the API: its slug and its message. */
@@ -251,14 +326,22 @@ export interface Api {
   startNode(id: string, form: NodeForm): Promise<CanvasNode>;
   terminateNode(id: string): Promise<CanvasNode>;
   relaunchNode(id: string): Promise<CanvasNode>;
+  /** Resumes a node set aside, its agent told `answer` when there is one. */
+  resumeNode(id: string, answer: string | null): Promise<CanvasNode>;
   /** Poses on `canvasId` a copy of the node `id`: not started, of the same configuration. */
   copyNode(id: string, canvasId: string): Promise<CanvasNode>;
   /** The running Agent nodes of every Canvas the caller may read. */
   sendTargets(): Promise<SendTarget[]>;
-  /** Sends an image to an Agent node: its path waits in the node's prompt, not submitted. */
+  /** Sends an image to an Agent node: how to read it waits in the node's prompt, not submitted. */
   sendToNode(id: string, image: Blob, name: string): Promise<Sent>;
   /** The harnesses of the instance (the core's settings); none when unreadable. */
   harnesses(): Promise<HarnessCatalog>;
+  /** The branches of `repository`, whose default one is `fixed` when the Projet fixes it; `null` when unreadable. */
+  branches(repository: string, fixed?: string): Promise<RepoBranches | null>;
+  /** Where a node's Run stands; `null` when unreadable. */
+  run(runId: string): Promise<RunStanding | null>;
+  /** The last screen of a node's session, its terminal gone; `null` when unreadable. */
+  lastScreen(runId: string): Promise<string | null>;
   /** The live connection of an open Canvas. */
   live(id: string): ProbedSocket;
   /** The changes of the Canvases the caller may read. */
@@ -267,6 +350,20 @@ export interface Api {
 
 const canvasPath = (id: string) => `${BASE}/canvases/${encodeURIComponent(id)}`;
 const nodePath = (id: string) => `${BASE}/nodes/${encodeURIComponent(id)}`;
+
+const runPath = (id: string) => `/runs/${encodeURIComponent(id)}`;
+
+/** The one node of the Run of a session, as the core names it. */
+const SESSION_NODE = "__session__";
+
+/** A read of the core it guards, or that a later core may refuse: `fallback` then. */
+async function readOr<T>(read: () => Promise<T>, fallback: T): Promise<T> {
+  try {
+    return await read();
+  } catch {
+    return fallback;
+  }
+}
 
 /** What canvas reads of the core's settings (`GET /settings`). */
 interface CoreSettings {
@@ -345,6 +442,7 @@ export const httpApi: Api = {
   startNode: (id, form) => call(`${nodePath(id)}/start`, json("POST", form)),
   terminateNode: (id) => call(`${nodePath(id)}/terminate`, { method: "POST" }),
   relaunchNode: (id) => call(`${nodePath(id)}/relaunch`, { method: "POST" }),
+  resumeNode: (id, answer) => call(`${nodePath(id)}/resume`, json("POST", { answer })),
   copyNode: (id, canvasId) => call(`${nodePath(id)}/copy`, json("POST", { canvas_id: canvasId })),
   sendTargets: () => call(`${BASE}/send-targets`),
   sendToNode: (id, image, name) =>
@@ -354,21 +452,24 @@ export const httpApi: Api = {
       body: image,
     }),
   // The core's settings: a read the core guards, an error reads as none.
-  harnesses: async () => {
-    try {
-      return harnessCatalog(await call<CoreSettings>("/settings"));
-    } catch {
-      return { harnesses: [], defaultHarness: null, defaultModels: {} };
-    }
+  harnesses: () =>
+    readOr(async () => harnessCatalog(await call<CoreSettings>("/settings")), {
+      harnesses: [],
+      defaultHarness: null,
+      defaultModels: {},
+    }),
+  branches: (repository, fixed) => {
+    const query = new URLSearchParams({ path: repository, ...(fixed ? { fixed } : {}) });
+    return readOr<RepoBranches | null>(() => call(`/repos/branches?${query}`), null);
   },
+  run: (runId) => readOr<RunStanding | null>(() => call(runPath(runId)), null),
+  lastScreen: (runId) =>
+    readOr(async () => {
+      const pane = await call<{ content: string; source: string }>(`${runPath(runId)}/nodes/${SESSION_NODE}/pane?iter=1`);
+      return pane.source === "unavailable" ? null : pane.content;
+    }, null),
   live: (id) => openProbedSocket(`${canvasPath(id)}/live`),
   events: () => openProbedSocket(`${BASE}/events`),
   // The core's Projets: a read the core guards, an error reads as none.
-  projects: async () => {
-    try {
-      return await call<Project[]>("/projects");
-    } catch {
-      return [];
-    }
-  },
+  projects: () => readOr<Project[]>(() => call("/projects"), []),
 };

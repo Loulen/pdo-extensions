@@ -29,7 +29,6 @@ function world() {
   api.addNode(cockpit.id, { name: "Sign-up agent", ...running });
   api.addNode(cockpit.id, { name: "Infra agent", state: "awaiting_user" });
   api.addNode(cockpit.id, { name: "Not started" });
-  api.addNode(cockpit.id, { name: "Terminal 1", kind: "terminal", ...running });
   api.addNode(archi.id, { name: "Reviewer", ...running });
   return { api, cockpit, revamp, archi };
 }

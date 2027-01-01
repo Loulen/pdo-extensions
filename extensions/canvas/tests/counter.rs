@@ -12,11 +12,11 @@ use pdo_extension_kit::axum::http::StatusCode;
 use pdo_extension_kit::serde_json::{self, json, Value};
 use pdo_extension_kit::{Extension, HostedState};
 
-async fn started(api: &Client, canvas: &str, kind: &str) -> String {
+async fn started(api: &Client, canvas: &str) -> String {
     let (status, node) = api
         .post(
             &format!("/ext/canvas/v1/canvases/{canvas}/nodes"),
-            json!({ "kind": kind }),
+            json!({}),
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{node}");
@@ -45,9 +45,9 @@ async fn the_icon_counts_the_active_nodes_the_caller_started() {
     let canvas = ada.canvas("Cockpit", None).await;
 
     assert_eq!(counter(&ada).await["count"], 0);
-    let first = started(&ada, &canvas, "agent").await;
-    let second = started(&ada, &canvas, "terminal").await;
-    let theirs = started(&bob, &canvas, "agent").await;
+    let first = started(&ada, &canvas).await;
+    let second = started(&ada, &canvas).await;
+    let theirs = started(&bob, &canvas).await;
     // Posed, not started: no session, no count.
     ada.post(
         &format!("/ext/canvas/v1/canvases/{canvas}/nodes"),
@@ -92,9 +92,9 @@ async fn without_an_identity_extension_the_icon_counts_every_active_node() {
     let api = Client::new(router);
     let canvas = api.canvas("Cockpit", None).await;
     let other = api.canvas("Elsewhere", None).await;
-    let one = started(&api, &canvas, "agent").await;
-    started(&api, &other, "agent").await;
-    started(&api, &other, "terminal").await;
+    let one = started(&api, &canvas).await;
+    started(&api, &other).await;
+    started(&api, &other).await;
 
     extension.on_event(&host.set_state(&one, HostedState::AwaitingUser, None));
     assert_eq!(

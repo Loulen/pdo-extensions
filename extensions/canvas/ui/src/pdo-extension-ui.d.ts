@@ -1,7 +1,7 @@
 // The types of the core's shared module `@pdo/extension-ui` (ADR-0081, amendment
 // #32; shared design system, ADR-0091), copied from
 // `frontend/public/shared/pdo-extension-ui.d.ts` at the core pinned in the root
-// Cargo.toml (2.106.0, API 0.45.0). The bundle never embeds it: the core's import
+// Cargo.toml (contract 1.17). The bundle never embeds it: the core's import
 // map resolves it to the front's module (vite.config.ts, `external`); under
 // Vitest, it is the double of src/test/extensionUi.tsx.
 declare module "@pdo/extension-ui" {
@@ -147,6 +147,47 @@ declare module "@pdo/extension-ui" {
    *  core's New Run button opens it. `false` where no New Run can open (the
    *  Review page), and while one is already open. Since 0.22. */
   export function openNewRun(prefill?: NewRunPrefill): boolean;
+
+  /** The categories of the core's Settings `openSettings` opens: the core's own,
+   *  and `extensions`, where the extensions' `settings` sections live. A public
+   *  contract: renaming one is a breaking change of this module. Since 0.61. */
+  export type ExtensionSettingsCategory =
+    | "general"
+    | "appearance"
+    | "notifications"
+    | "agents"
+    | "sandbox"
+    | "projects"
+    | "telemetry"
+    | "system"
+    | "diagnostics"
+    | "extensions";
+
+  /** Where `openSettings` lands. Since 0.61. */
+  export interface OpenSettingsTarget {
+    category: ExtensionSettingsCategory;
+    /** A section of that category: a core section's id, or, under `extensions`,
+     *  `installed`, `sources`, or the key `<extension>:<id>` of a `settings`
+     *  contribution, scrolled into view and pulsed. Without one, the category's
+     *  top; an unknown one is no error. */
+    section?: string;
+  }
+
+  /** Open the core's Settings on `target`. Already open, Settings stays and
+   *  moves there, its unsaved draft kept; an extension's Settings page on screen
+   *  is left through its close guard. The `topbar/end` panel that called it
+   *  closes. `false` on an unknown category, and where no Settings can open (the
+   *  Review page). Since 0.61. */
+  export function openSettings(target: OpenSettingsTarget): boolean;
+
+  /** Open the `topbar/end` contribution `key` (`<extension>:<id>`, the caller's
+   *  own: another extension's is not supported): a panel under its icon, the
+   *  focus inside, or a page full-window. Already open, it stays open (never
+   *  toggled shut). A panel opens on the next frame, once the surface that called
+   *  it (the command palette, a menu) has closed. `false` when no ready extension
+   *  has such a panel or page, or when its icon is not on screen (its `when`
+   *  does not hold, the Review page). Since 0.61. */
+  export function openPanel(key: string): boolean;
 
   /** The deep link toward the Run `runId`: `#/runs/<run>`. Since 0.23. */
   export function runLink(runId: string): string;
@@ -493,13 +534,27 @@ declare module "@pdo/extension-ui" {
      * in its tooltip, and Escape and the backdrop do nothing until it is lifted.
      */
     locked?: string;
-    /** s 380, m 500, l 680 px wide. */
+    /** Opening width: s 380, m 500 px; l min(1280px, 85 % of the window), up to 90 % of its height (since 0.46; 680 px before). */
     size?: "s" | "m" | "l";
     /** Run by Ctrl+Enter. */
     onSubmit?: () => void;
     "data-testid"?: string;
+    /**
+     * The cadre de modale's gestures: resize by the edges and corners, Expand
+     * (or a double-click on the title bar), the Zoom de modale of the body
+     * (50–200 %, Ctrl+wheel, Ctrl+= / − / 0). Default true; false: none. Since 0.46.
+     */
+    gestures?: boolean;
+    /**
+     * The kind of modal, for the memory of its size, Expand and zoom, per
+     * browser. Default: `data-testid`; neither: not remembered. Since 0.46.
+     */
+    frameKey?: string;
   }
-  /** A native modal dialog: title bar, body, footer. Mount to open, unmount to close. */
+  /**
+   * A native modal dialog: title bar, body, footer. Mount to open, unmount to
+   * close. Resizable, expandable and zoomable unless `gestures={false}`.
+   */
   export function Modal(props: ModalProps): ReactNode;
 
   export interface ConfirmDialogProps {
@@ -545,6 +600,10 @@ declare module "@pdo/extension-ui" {
     "data-testid"?: string;
     confirmTestId?: string;
     cancelTestId?: string;
+    /** As `Modal`'s. Since 0.46. */
+    gestures?: boolean;
+    /** As `Modal`'s. Since 0.46. */
+    frameKey?: string;
   }
   /**
    * A confirmation: Enter or Ctrl+Enter confirms, Escape cancels. An
@@ -712,12 +771,13 @@ declare module "@pdo/extension-ui" {
   // ---------------------------------------------------------------- the session terminal (since 0.19)
 
   /** The core's session terminal, for any session by its id: its tmux session's
-   *  name (a Session hébergée's `id`, `pdo-hosted-…`). Poste, Pilote, Spectateur
+   *  name (a Session hébergée's `id`). Poste, Pilote, Spectateur
    *  and Prise de main, resizing and reconnection are the core's; no xterm to
    *  ship, no protocol to write. Its text follows the session's Zoom du terminal
    *  (live, the same on every Poste) times the `zoom` the host imposes. It fills
-   *  its parent, which needs a height. A Session hébergée relaunched after it
-   *  ended is connected to anew. Since 0.19. */
+   *  its parent, which needs a height. A Session hébergée is connected to once it
+   *  is started (until then its screen says so), and anew when it is relaunched
+   *  after it ended or resumes after it was set aside. Since 0.19. */
   export function SessionTerminal(props: {
     session: string;
     /** A zoom the host imposes, as a factor (`1`: none). */
@@ -751,8 +811,8 @@ declare module "@pdo/extension-ui" {
 
   // ---------------------------------------------------------------- the detail of a Session hébergée (since 0.19)
   // The bricks of a session's detail: the extension lays them out (a drawer, a
-  // pane) and adds its own around them. Each takes the session's id (its `id`,
-  // `pdo-hosted-…`) and follows it live; they share one subscription per session.
+  // pane) and adds its own around them. Each takes the session's id (its `id`)
+  // and follows it live; they share one subscription per session.
 
   export type HostedKind = "agent" | "shell";
   export type HostedState = "starting" | "running" | "awaiting_user" | "ended";
@@ -765,6 +825,20 @@ declare module "@pdo/extension-ui" {
     prompt?: string | null;
   }
 
+  /** A Session hébergée set aside: its Run gave its place on a Runner back. Since 1.17. */
+  export interface HostedSetAside {
+    since: string;
+    /** `waiting`: its resume was asked, no Runner has a place. */
+    phase: "set_aside" | "waiting" | "resuming";
+    runner_name?: string;
+    /** The Runner it resumes on, while `resuming`. */
+    resuming_on?: string;
+    /** Whether an answer is kept for its agent. */
+    answered?: boolean;
+    /** Why its last resume was refused. */
+    refusal?: string;
+  }
+
   /** A Session hébergée, as the core records it. */
   export interface HostedSession {
     id: string;
@@ -772,13 +846,29 @@ declare module "@pdo/extension-ui" {
     key: string;
     kind: HostedKind;
     config: HostedConfig;
-    folder: { kind: "path"; path: string } | { kind: "project_repo" } | { kind: "home" };
+    /** Where it works: a folder of the daemon's machine, used as it is, or one of
+     *  its own (`repository_copy`, `empty`, since 1.13). */
+    folder:
+      | { kind: "path"; path: string }
+      | { kind: "project_repo" }
+      | { kind: "home" }
+      | { kind: "repository_copy"; repository?: string; branch?: string }
+      | { kind: "empty" };
     cwd: string;
     project: string | null;
     started_by: Actor | null;
     state: HostedState;
     end_reason: "terminated" | "exited" | null;
     wait_message?: string | null;
+    /** Why it is not started yet, while it is `starting` and waits for a place. Since 1.13. */
+    waiting?: { reason: string; remedy?: string; link?: string; link_label?: string } | null;
+    /** While it is set aside: it holds no process and no place, still `awaiting_user`. Since 1.17. */
+    set_aside?: HostedSetAside | null;
+    /** Whether a question its agent asks in its harness's own dialog puts it in
+     *  `awaiting_user` by itself, and its answer lifts the wait. Since 1.13. */
+    question_hooks?: boolean;
+    /** The Run that executes it. Since 1.13. */
+    run_id?: string | null;
     terminal_zoom: number;
     created_at: string;
     updated_at: string;
@@ -794,7 +884,7 @@ declare module "@pdo/extension-ui" {
   /** One entry of its journal: what happened to it, when, by whom. */
   export interface HostedSessionEvent {
     at: string;
-    kind: "opened" | "running" | "awaiting_user" | "resumed" | "terminated" | "exited" | "relaunched" | "configured";
+    kind: "opened" | "running" | "awaiting_user" | "set_aside" | "resumed" | "terminated" | "exited" | "relaunched" | "configured";
     by?: Actor;
     message?: string;
   }
@@ -826,7 +916,8 @@ declare module "@pdo/extension-ui" {
    *  it lives, Relaunch once ended; a refusal shows under them and in a toast. */
   export function SessionActions(props: { session: string; children?: ReactNode }): ReactNode;
 
-  /** « Waiting for you » and what its agent asked, while it waits; nothing otherwise. */
+  /** « Waiting for you » and what its agent asked, while it waits; « Waiting for a
+   *  place » and why, while nothing runs it yet (since 1.13); nothing otherwise. */
   export function SessionWaiting(props: { session: string }): ReactNode;
 
   /** Its tabs: Details (`details`, what the host composes), Events, then the
@@ -862,6 +953,8 @@ declare module "@pdo/extension-ui" {
     trackOperation: typeof trackOperation;
     usePending: typeof usePending;
     openNewRun: typeof openNewRun;
+    openSettings: typeof openSettings;
+    openPanel: typeof openPanel;
     runLink: typeof runLink;
     nodeLink: typeof nodeLink;
     pipelineLink: typeof pipelineLink;

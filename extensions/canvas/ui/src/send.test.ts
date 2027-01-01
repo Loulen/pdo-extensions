@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SendTarget } from "./api";
+import { aNode } from "./test/nodeBoard";
 import {
   canSend,
   inOrder,
@@ -14,19 +15,8 @@ import {
 } from "./send";
 
 const target = (id: string, name: string, canvas: string, canvasName = canvas): SendTarget => ({
-  id,
-  canvas_id: canvas,
+  ...aNode({ id, name, canvas_id: canvas, state: "running" }),
   canvas_name: canvasName,
-  kind: "agent",
-  name,
-  folder: null,
-  config: { harness: null, model: null, effort: null, prompt: null },
-  state: "running",
-  session: null,
-  link: `pdo-canvas-node:${id}`,
-  created_at: "",
-  created_by: "",
-  updated_at: "",
 });
 
 describe("the list of « Send to node »", () => {
@@ -97,7 +87,7 @@ describe("the words and keys of « Send to node »", () => {
 
   it("says what was sent, and that it waits", () => {
     expect(sentText("Sign-up agent")).toBe("Image dropped into Sign-up agent's prompt, not submitted.");
-    expect(selectionText(3)).toMatch(/^A PNG of 3 selected elements\. Its path lands in the agent's prompt/);
+    expect(selectionText(3)).toMatch(/^A PNG of 3 selected elements\. It lands in the agent's prompt/);
     expect(selectionText(1)).toMatch(/^A PNG of 1 selected element\./);
   });
 });

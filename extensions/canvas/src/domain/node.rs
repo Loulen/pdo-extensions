@@ -1,7 +1,6 @@
-//! A Node de canvas (ADR-0010): an Agent or a Terminal posed on a
-//! Canvas, whose session the core holds as a Session hébergée, under the
-//! node's id. Shown in the scene by an `embeddable` Element whose link is
-//! [`link`] of its id.
+//! A Node de canvas (ADR-0014): an Agent posed on a Canvas, the Run of a
+//! session the core holds as a Session hébergée, under the node's id. Shown
+//! in the scene by an `embeddable` Element whose link is [`link`] of its id.
 
 use pdo_extension_kit::serde_json::Value;
 use serde::{Deserialize, Serialize};
@@ -20,45 +19,91 @@ const SETTING_MAX: usize = 100;
 /// The scheme of the link of a node's Element: `pdo-canvas-node:<id>`.
 pub const LINK_SCHEME: &str = "pdo-canvas-node:";
 
-/// What a node runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// The longest name of a branch, in characters.
+const BRANCH_MAX: usize = 250;
+
+/// What a node runs: an agent, the only kind left since the Terminal went
+/// (ADR-0014). The API still says it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeKind {
     /// An agent, on a harness.
+    #[default]
     Agent,
-    /// A shell.
-    Terminal,
 }
 
 impl NodeKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            NodeKind::Agent => "agent",
-            NodeKind::Terminal => "terminal",
-        }
-    }
-
     pub fn parse(text: &str) -> Result<Self, Invalid> {
         match text.trim().to_ascii_lowercase().as_str() {
             "agent" => Ok(NodeKind::Agent),
-            "terminal" | "shell" => Ok(NodeKind::Terminal),
+            "terminal" | "shell" => Err(Invalid(
+                "a canvas no longer opens a terminal: a node is an agent".into(),
+            )),
             other => Err(Invalid(format!(
-                "no node kind `{other}`: agent or terminal"
+                "no node kind `{other}`: a node is an agent"
             ))),
         }
     }
+}
 
-    /// « Agent », « Terminal »: the names a node takes by default.
-    pub fn label(self) -> &'static str {
-        match self {
-            NodeKind::Agent => "Agent",
-            NodeKind::Terminal => "Terminal",
+/// Which copy of a repository a node works in, when it does not work in a
+/// folder of the daemon's machine.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct CopyChoice {
+    /// The repository, one of the Canvas's Projet, by its path as the core
+    /// lists it; `None`: its primary one.
+    pub repository: Option<String>,
+    /// The branch its own starts from; `None`: the repository's default one.
+    pub branch: Option<String>,
+    /// No repository: an empty folder of its own.
+    pub no_repository: bool,
+}
+
+impl CopyChoice {
+    /// Whether it chooses anything over the default.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The choice, checked: trimmed, an empty field is the default; without
+    /// repository, nothing else is kept.
+    pub fn valid(self) -> Result<Self, Invalid> {
+        let line = |value: Option<String>, what: &str| -> Result<Option<String>, Invalid> {
+            let value = value
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty());
+            match value {
+                Some(v) if v.chars().any(char::is_control) => {
+                    Err(Invalid(format!("{what} is one line")))
+                }
+                other => Ok(other),
+            }
+        };
+        let repository = line(self.repository, "a repository")?;
+        let branch = line(self.branch, "a branch")?;
+        if let Some(name) = &branch {
+            if name.starts_with('-')
+                || name.chars().count() > BRANCH_MAX
+                || name.chars().any(char::is_whitespace)
+            {
+                return Err(Invalid(format!("`{name}` is no branch")));
+            }
         }
+        if self.no_repository {
+            return Ok(Self {
+                no_repository: true,
+                ..Self::default()
+            });
+        }
+        Ok(Self {
+            repository,
+            branch,
+            no_repository: false,
+        })
     }
 }
 
 /// How an Agent is launched: each field `None` takes the instance's default.
-/// A Terminal reads none of it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeConfig {
     #[serde(default)]
@@ -107,13 +152,17 @@ impl NodeConfig {
 pub struct Node {
     pub id: String,
     pub canvas_id: String,
-    pub kind: NodeKind,
     pub name: String,
-    /// The folder it works in, chosen out of the default; `None`: the default
-    /// (the primary repository of the Canvas's Projet, else the home).
+    /// The folder of the daemon's machine it works in, chosen out of the
+    /// default one; read only while the Host lets one be chosen.
     pub folder: Option<String>,
+    /// The copy of a repository it works in otherwise.
+    pub copy: CopyChoice,
     /// What its form says until it starts; the core holds it afterwards.
     pub config: NodeConfig,
+    /// Canvas ended its session at the update that made it a Run; back to
+    /// `false` at its next start.
+    pub stopped_by_update: bool,
     pub created_at: String,
     pub created_by: String,
     pub updated_at: String,
@@ -151,16 +200,16 @@ pub fn valid_folder(folder: Option<&str>) -> Result<Option<String>, Invalid> {
     Ok(Some(folder.to_string()))
 }
 
-/// The name a new node of `kind` takes on a Canvas whose nodes are named
-/// `taken`: « Agent 1 », « Agent 2 »… the first number above those in use.
-pub fn default_name<'a>(kind: NodeKind, taken: impl IntoIterator<Item = &'a str>) -> String {
-    let prefix = format!("{} ", kind.label());
+/// The name a new node takes on a Canvas whose nodes are named `taken`:
+/// « Agent 1 », « Agent 2 »… the first number above those in use.
+pub fn default_name<'a>(taken: impl IntoIterator<Item = &'a str>) -> String {
+    const PREFIX: &str = "Agent ";
     let highest = taken
         .into_iter()
-        .filter_map(|name| name.strip_prefix(&prefix)?.parse::<u32>().ok())
+        .filter_map(|name| name.strip_prefix(PREFIX)?.parse::<u32>().ok())
         .max()
         .unwrap_or(0);
-    format!("{prefix}{}", highest + 1)
+    format!("{PREFIX}{}", highest + 1)
 }
 
 /// The link of the Element of the node `id`.
@@ -195,16 +244,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_new_node_is_numbered_after_those_of_its_kind() {
-        assert_eq!(default_name(NodeKind::Agent, []), "Agent 1");
+    fn a_new_node_is_numbered_after_the_others() {
+        assert_eq!(default_name([]), "Agent 1");
         assert_eq!(
-            default_name(
-                NodeKind::Agent,
-                ["Agent 1", "Agent 3", "Terminal 7", "Infra"]
-            ),
+            default_name(["Agent 1", "Agent 3", "Desk 7", "Infra"]),
             "Agent 4"
         );
-        assert_eq!(default_name(NodeKind::Terminal, ["Agent 2"]), "Terminal 1");
     }
 
     #[test]
@@ -224,6 +269,28 @@ mod tests {
             Ok(Some("/srv/app".into()))
         );
         assert!(valid_folder(Some("code/app")).is_err());
+    }
+
+    #[test]
+    fn a_copy_is_the_default_one_or_what_is_chosen() {
+        let chosen = |repository: &str, branch: &str, no_repository| {
+            CopyChoice {
+                repository: Some(repository.into()),
+                branch: Some(branch.into()),
+                no_repository,
+            }
+            .valid()
+        };
+        assert!(chosen(" ", "", false).unwrap().is_default());
+        let copy = chosen(" /srv/web ", " origin/main ", false).unwrap();
+        assert_eq!(copy.repository.as_deref(), Some("/srv/web"));
+        assert_eq!(copy.branch.as_deref(), Some("origin/main"));
+        // Without repository, no branch to start from.
+        let none = chosen("/srv/web", "main", true).unwrap();
+        assert!(none.no_repository && none.repository.is_none() && none.branch.is_none());
+        for refused in ["--upload-pack=x", "a b", "a\nb"] {
+            assert!(chosen("/srv/web", refused, false).is_err(), "{refused}");
+        }
     }
 
     #[test]
@@ -274,7 +341,13 @@ mod tests {
     #[test]
     fn a_kind_reads_its_names() {
         assert_eq!(NodeKind::parse("Agent"), Ok(NodeKind::Agent));
-        assert_eq!(NodeKind::parse("shell"), Ok(NodeKind::Terminal));
+        for gone in ["terminal", "shell"] {
+            let refused = NodeKind::parse(gone).unwrap_err();
+            assert!(
+                refused.0.contains("no longer opens a terminal"),
+                "{refused}"
+            );
+        }
         assert!(NodeKind::parse("robot").is_err());
         assert_eq!(link("n1"), "pdo-canvas-node:n1");
     }

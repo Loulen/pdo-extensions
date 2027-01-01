@@ -19,13 +19,14 @@
 // Who may only read looks in Excalidraw's view mode; a pill top right says
 // so, the sentence of the refusal in its tooltip.
 //
-// Its Nodes de canvas (CAN-5): the Agent and Terminal tools in Excalidraw's
-// bar (NodeTools.tsx); a press and a release on the canvas draw a node's
-// frame (the daemon creates it: an Agent not started, a Terminal started) as an
-// `embeddable` Element whose link names it, the only
-// embeddables Excalidraw shows here; Excalidraw renders each with NodeCard
+// Its Nodes de canvas (CAN-5): the Agent tool in Excalidraw's bar
+// (NodeTools.tsx); a press and a release on the canvas draw a node's
+// frame (the daemon creates it, not started) as an `embeddable` Element whose
+// link names it, the only embeddables Excalidraw shows here; Excalidraw renders each with NodeCard
 // (its form, the core's session terminal), moves and resizes it as a shape.
-// Their state comes with them, then live through the Canvas's connection.
+// Their state comes with them, then live through the Canvas's connection;
+// where the Runs of those that wait stand is read while they do, as are the
+// branches their copies come from (useNodeReads.ts).
 //
 // Their comfort (CAN-6): under 50 % of zoom a node shows its name and state
 // only, off screen it holds no terminal (NodeCard); its header puts it in
@@ -34,7 +35,8 @@
 // not known to show (pasted, duplicated, from another Canvas) gets a new node
 // of the same configuration, not started (nodeScene.ts): never a second
 // session. Deleting the Element of a node holding a session asks first, then
-// terminates it; Ctrl+Z (or the toast's Undo) brings it back, ended.
+// terminates it, and the daemon forgets its conversation once saved; Ctrl+Z
+// (or the toast's Undo) brings it back, not started.
 //
 // « Send to node… » (CAN-8): at the top of Excalidraw's context menu
 // (SendMenuItem.tsx) or Ctrl+Shift+Enter, for a selection that holds more
@@ -77,7 +79,7 @@ import type { OrderedExcalidrawElement } from "@excalidraw/excalidraw/element/ty
 import type { RemoteExcalidrawElement } from "@excalidraw/excalidraw/data/reconcile";
 import { Lock } from "lucide-react";
 import { toast, Tooltip } from "@pdo/extension-ui";
-import { ApiError, GENERIC_REFUSAL, refusalOf, type Api, type Canvas, type CanvasNode, type HarnessCatalog, type NodeKind, type StoredElement } from "./api";
+import { GENERIC_REFUSAL, refusalOf, type Api, type Canvas, type CanvasNode, type HarnessCatalog, type Project, type StoredElement } from "./api";
 import { blobToDataUrl, dataUrlToBytes } from "./model";
 import { SceneSaver, sendPending, type HeldFile } from "./saver";
 import { IMAGE_PADDING, SceneRenderer, forImage, imageOrigin, sceneToDraw } from "./render";
@@ -91,7 +93,9 @@ import NodeFullScreen from "./NodeFullScreen";
 import { ConfirmDeleteNodes } from "./NodeRows";
 import NodeTools, { useToolbarSlot } from "./NodeTools";
 import NodeDrawer, { DRAWER_WIDTH } from "./NodeDrawer";
-import { activatedByClick, centeredScroll, defaultFolderOf, elementId, formToSend, formValues, isNodeElement, nodeIdOf, nodeLink, posedRect, refusalText } from "./nodes";
+import { activatedByClick, centeredScroll, defaultFolderOf, elementId, formToSend, isNodeElement, nodeIdOf, nodeLink, posedRect } from "./nodes";
+import { placeFormOf } from "./place";
+import { useBranches, useRuns } from "./useNodeReads";
 import { deletionsRefused, deletionsToConfirm, isCompact, onScreen, unknownElements, type NodeElement } from "./nodeScene";
 import SendMenuItem, { useContextMenuSlot } from "./SendMenuItem";
 import SendToNode, { type Selection } from "./SendToNode";
@@ -148,16 +152,17 @@ export default function Board({
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
   const [connected, setConnected] = useState(false);
   const link = useRef<LiveLink | null>(null);
-  // The nodes of the Canvas, by id; the harnesses of the instance; the
-  // folder its nodes start in by default.
+  // The nodes of the Canvas, by id; the harnesses of the instance; its Projet.
   const [nodes, setNodes] = useState<ReadonlyMap<string, CanvasNode>>(new Map());
   const [catalog, setCatalog] = useState<HarnessCatalog | null>(null);
-  const [defaultFolder, setDefaultFolder] = useState("~ (your home)");
+  const [project, setProject] = useState<Project | null>(null);
+  const runs = useRuns(api, nodes);
+  const branches = useBranches(api, project, nodes);
   const [justPosed, setJustPosed] = useState<ReadonlySet<string>>(new Set());
-  const [placing, setPlacing] = useState<NodeKind | null>(null);
-  const placingRef = useRef<NodeKind | null>(null);
+  const [placing, setPlacing] = useState(false);
+  const placingRef = useRef(false);
   placingRef.current = placing;
-  /** The frame being drawn with a node tool, in pixels of the board. */
+  /** The frame being drawn with the node tool, in pixels of the board. */
   const [drawing, setDrawing] = useState<CSSProperties | null>(null);
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const toolbarSlot = useToolbarSlot(readOnly ? null : root);
@@ -184,7 +189,6 @@ export default function Board({
   const rights = useMemo<NodeRights>(
     () => ({
       canWrite: !readOnly,
-      canOpenTerminal: canvas.rights.open_terminal,
       canChooseFolder: canvas.rights.choose_folder,
       refusals: { ...canvas.rights.refusals, ...(readOnlyWhy ? { write: readOnlyWhy } : {}) },
     }),
@@ -243,7 +247,7 @@ export default function Board({
     let live = true;
     void api.harnesses().then((c) => live && setCatalog(c));
     void api.projects().then((projects) => {
-      if (live) setDefaultFolder(defaultFolderOf(projects.find((p) => p.id === canvas.project_id)));
+      if (live) setProject(projects.find((p) => p.id === canvas.project_id) ?? null);
     });
     return () => {
       live = false;
@@ -472,7 +476,7 @@ export default function Board({
 
   // A copy of a node (pasted, duplicated, from another Canvas): the daemon
   // poses a new node of the same configuration, not started, and the Element
-  // shows it. Refused (a Terminal by who may not open one), the Element goes.
+  // shows it. Refused, the Element goes.
   const copyNode = useCallback(
     (copy: NodeElement, elements: readonly OrderedExcalidrawElement[]) => {
       const only = new Set([copy.element]);
@@ -508,8 +512,8 @@ export default function Board({
     [api, canvas.id, changeElements, keepNode, onError],
   );
 
-  // Confirmed: the sessions end, then their Elements go (Ctrl+Z, or Undo,
-  // brings them back, ended).
+  // Confirmed: the sessions end, then their Elements go, and the daemon forgets
+  // their conversations (Ctrl+Z, or Undo, brings them back, not started).
   const deleteConfirmed = useCallback(
     async (asked: NodeElement[]) => {
       setConfirming(null);
@@ -560,7 +564,7 @@ export default function Board({
       link.current?.selection(selectedIds(appState.selectedElementIds));
       // Another tool picked: no node to pose.
       if (placingRef.current && !(appState.activeTool.type === "custom" && appState.activeTool.customType === NODE_TOOL)) {
-        setPlacing(null);
+        setPlacing(false);
       }
       // A node's terminal activated (Excalidraw's « Click to interact »): the
       // keys go to it at once, not after a second click.
@@ -662,24 +666,20 @@ export default function Board({
   liftRef.current = strokeEnded;
 
   // Posing a node: the tool picked, a press then a release on the canvas draw
-  // its frame, as Excalidraw draws a rectangle (posedRect). An Agent is posed
-  // not started, selected, its form focused; a Terminal starts at once, in the
-  // Canvas's default folder.
-  const pick = useCallback(
-    (kind: NodeKind) => {
-      setPlacing(kind);
-      excalidraw?.setActiveTool({ type: "custom", customType: NODE_TOOL });
-    },
-    [excalidraw],
-  );
+  // its frame, as Excalidraw draws a rectangle (posedRect). A node is posed not
+  // started, selected, its form focused.
+  const pick = useCallback(() => {
+    setPlacing(true);
+    excalidraw?.setActiveTool({ type: "custom", customType: NODE_TOOL });
+  }, [excalidraw]);
   const pose = useCallback(
-    async (kind: NodeKind, { x, y, width, height }: { x: number; y: number; width: number; height: number }) => {
+    async ({ x, y, width, height }: { x: number; y: number; width: number; height: number }) => {
       if (!excalidraw) return;
-      setPlacing(null);
+      setPlacing(false);
       excalidraw.setActiveTool({ type: "selection" });
       let node: CanvasNode;
       try {
-        node = await api.createNode(canvas.id, { kind });
+        node = await api.createNode(canvas.id, {});
       } catch (e) {
         onError(`The node could not be posed: ${e instanceof Error ? e.message : String(e)}`);
         return;
@@ -713,21 +713,15 @@ export default function Board({
         appState: { selectedElementIds: { [element.id]: true } },
         captureUpdate: CaptureUpdateAction.IMMEDIATELY,
       });
-      if (kind !== "terminal") return;
-      try {
-        keepNode(await api.startNode(node.id, formToSend(kind, formValues(node))));
-      } catch (e) {
-        onError(e instanceof ApiError ? refusalText(e) : `The terminal could not start: ${e instanceof Error ? e.message : String(e)}`);
-      }
     },
     [api, canvas.id, excalidraw, keepNode, onError],
   );
-  // The press of a node tool: its frame follows the pointer until the release.
+  // The press of the node tool: its frame follows the pointer until the release.
   const drawNode = useCallback(
-    (kind: NodeKind, from: { x: number; y: number }) => {
+    (from: { x: number; y: number }) => {
       const at = (e: PointerEvent) => {
         const state = apiRef.current?.getAppState();
-        return state ? posedRect(kind, from, viewportCoordsToSceneCoords(e, state)) : null;
+        return state ? posedRect(from, viewportCoordsToSceneCoords(e, state)) : null;
       };
       const onMove = (e: PointerEvent) => {
         const state = apiRef.current?.getAppState();
@@ -746,7 +740,7 @@ export default function Board({
         window.removeEventListener("pointerup", onUp);
         setDrawing(null);
         const rect = at(e);
-        if (rect) void pose(kind, rect);
+        if (rect) void pose(rect);
       };
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
@@ -781,11 +775,18 @@ export default function Board({
   );
 
   // What the nodes' cards do: through the daemon, the answer kept.
+  const folders = canvas.machine_folder_refused === null;
+  const defaultFolder = defaultFolderOf(project);
   const nodesContext = useMemo<NodesContext>(
     () => ({
       nodes,
       catalog,
+      project,
+      folders,
       defaultFolder,
+      branches,
+      runs,
+      readScreen: (runId) => api.lastScreen(runId),
       ...rights,
       justPosed,
       fullScreen,
@@ -794,7 +795,9 @@ export default function Board({
       showDetails: setDetails,
       start: async (id, values) => {
         const node = nodes.get(id);
-        const started = await api.startNode(id, formToSend(node?.kind ?? "agent", values));
+        // What its form showed of its place is what it sends.
+        const place = node && placeFormOf(node, project, folders, defaultFolder).kind;
+        const started = await api.startNode(id, formToSend(values, place ?? "folder"));
         keepNode(started);
         return started;
       },
@@ -813,8 +816,13 @@ export default function Board({
         keepNode(relaunched);
         return relaunched;
       },
+      resume: async (id, answer) => {
+        const resumed = await api.resumeNode(id, answer);
+        keepNode(resumed);
+        return resumed;
+      },
     }),
-    [api, catalog, defaultFolder, details, fullScreen, justPosed, keepNode, nodes, rights],
+    [api, branches, catalog, defaultFolder, details, folders, fullScreen, justPosed, keepNode, nodes, project, rights, runs],
   );
 
   // The live connection, once the scene shows: the others' saves and
@@ -1236,7 +1244,7 @@ export default function Board({
       style={details ? ({ "--pdo-canvas-drawer-width": `${DRAWER_WIDTH}px` } as CSSProperties) : undefined}
       data-testid="canvas-board"
     >
-      <NodeTools slot={toolbarSlot} placing={placing} terminalRefusal={refusalOf(canvas, "open_terminal")} onPick={pick} />
+      <NodeTools slot={toolbarSlot} placing={placing} onPick={pick} />
       <SendMenuItem slot={menuSlot} onSend={openSend} />
       {drawing && (
         <div
@@ -1292,9 +1300,8 @@ export default function Board({
         }}
         onPointerDown={(tool, state) => {
           if (tool.type === "freedraw") strokeStarted();
-          const kind = placingRef.current;
-          if (kind && tool.type === "custom" && tool.customType === NODE_TOOL) {
-            drawNode(kind, { x: state.origin.x, y: state.origin.y });
+          if (placingRef.current && tool.type === "custom" && tool.customType === NODE_TOOL) {
+            drawNode({ x: state.origin.x, y: state.origin.y });
           }
         }}
         // A short click anywhere in a node's body activates its terminal,

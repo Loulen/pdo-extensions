@@ -1,21 +1,17 @@
-// The Agent and Terminal tools (design of CAN-1, decision 1), in Excalidraw's
-// toolbar after the eraser, dressed as its own tools. Excalidraw 0.18 has no
-// API to add a tool to its bar: the tools are rendered in a slot this module
-// puts after the eraser, and puts back whenever Excalidraw rebuilds its bar (a
-// MutationObserver). No keyboard shortcut (T is the Text tool). Who may not
-// open a Terminal sees its tool greyed: its tooltip and a click say why, in
-// the sentence of the refusal.
+// The Agent tool (design of CAN-1, decision 1), in Excalidraw's toolbar after
+// the eraser, dressed as its own tools. Excalidraw 0.18 has no API to add a
+// tool to its bar: it is rendered in a slot this module puts after the eraser,
+// and puts back whenever Excalidraw rebuilds its bar (a MutationObserver). No
+// keyboard shortcut.
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { Bot, SquareTerminal } from "lucide-react";
-import { toast } from "@pdo/extension-ui";
-import type { NodeKind } from "./api";
+import { Bot } from "lucide-react";
 
 /** Where Excalidraw's eraser tool is, in its bar. */
 const ERASER = "[data-testid='toolbar-eraser']";
 
 /**
- * The slot of the tools in Excalidraw's bar, under `root`: kept right after
+ * The slot of the tool in Excalidraw's bar, under `root`: kept right after
  * the eraser, wherever Excalidraw re-renders its bar. `null` while there is
  * no bar (view mode, before the first render).
  */
@@ -59,77 +55,37 @@ export function useToolbarSlot(root: HTMLElement | null): HTMLElement | null {
   return slot;
 }
 
-function Tool({
-  kind,
-  label,
-  icon: Icon,
-  active,
-  refusal,
-  onPick,
-}: {
-  kind: NodeKind;
-  label: string;
-  icon: typeof Bot;
-  active: boolean;
-  /** Why the caller may not pose this node; `undefined` when it may. */
-  refusal?: string;
-  onPick: (kind: NodeKind) => void;
-}) {
-  const disabled = refusal !== undefined;
-  return (
-    <label
-      className="ToolIcon Shape pdo-node-tool"
-      title={refusal ?? `${label} node — click, then click on the canvas`}
-      aria-disabled={disabled || undefined}
-      data-testid={`toolbar-node-${kind}`}
-      onClick={(e) => {
-        if (!disabled) return;
-        e.preventDefault();
-        toast(refusal, "info");
-      }}
-    >
-      <input
-        className="ToolIcon_type_radio ToolIcon_size_medium"
-        type="radio"
-        name="pdo-node-tool"
-        aria-label={`${label} node`}
-        checked={active}
-        disabled={disabled}
-        onChange={() => onPick(kind)}
-      />
-      <div className="ToolIcon__icon" aria-hidden>
-        <Icon size={16} strokeWidth={1.75} />
-      </div>
-    </label>
-  );
-}
-
 export default function NodeTools({
   slot,
   placing,
-  terminalRefusal,
   onPick,
 }: {
   slot: HTMLElement | null;
-  /** The tool picked, waiting for a click on the canvas. */
-  placing: NodeKind | null;
-  /** Why the caller may not open a Terminal; `undefined` when it may. */
-  terminalRefusal?: string;
-  onPick: (kind: NodeKind) => void;
+  /** The tool is picked, waiting for a click on the canvas. */
+  placing: boolean;
+  onPick: () => void;
 }) {
   if (!slot) return null;
   return createPortal(
     <>
       <div className="App-toolbar__divider" />
-      <Tool kind="agent" label="Agent" icon={Bot} active={placing === "agent"} onPick={onPick} />
-      <Tool
-        kind="terminal"
-        label="Terminal"
-        icon={SquareTerminal}
-        active={placing === "terminal"}
-        refusal={terminalRefusal}
-        onPick={onPick}
-      />
+      <label
+        className="ToolIcon Shape pdo-node-tool"
+        title="Agent node — click, then click on the canvas"
+        data-testid="toolbar-node-agent"
+      >
+        <input
+          className="ToolIcon_type_radio ToolIcon_size_medium"
+          type="radio"
+          name="pdo-node-tool"
+          aria-label="Agent node"
+          checked={placing}
+          onChange={onPick}
+        />
+        <div className="ToolIcon__icon" aria-hidden>
+          <Bot size={16} strokeWidth={1.75} />
+        </div>
+      </label>
     </>,
     slot,
   );

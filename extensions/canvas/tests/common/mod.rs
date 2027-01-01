@@ -6,9 +6,12 @@
 //! the least right among several Projets, Read / Write / Delete as an
 //! identity extension gives them, without `canvas` naming it; and the named
 //! actions of `canvas/machine` to a Maintainer only, as the defaults of such
-//! an extension do. It holds the Sessions hébergées in memory: opened,
-//! terminated, relaunched, configured, against a Cap; and what is laid in
-//! their input (`type_in_session`), under the Operation `session` × `type`.
+//! an extension do. It holds the Sessions hébergées in memory, each a Run:
+//! opened (or waiting for a place past the cap), set aside and resumed,
+//! terminated, relaunched, configured, forgotten; and what is laid in their
+//! input (`type_in_session`), under the Operation `session` × `type`. It may
+//! refuse the folders of its machine (`refuse_paths`), as a core under a
+//! floor does.
 #![allow(dead_code)]
 
 use std::collections::HashMap;
@@ -22,9 +25,9 @@ use pdo_extension_kit::axum::Router;
 use pdo_extension_kit::serde_json::{self, json, Value};
 use pdo_extension_kit::{
     Actor, ActorDisplay, Attributes, Authorization, EndReason, EntityRef, Extension,
-    ExtensionContext, ExtensionEvent, Host, HostedConfig, HostedFolder, HostedGesture, HostedKind,
-    HostedRefusal, HostedSession, HostedSessionChanged, HostedState, OpenSession, Operation,
-    OperationApplied, ResourceKind, Verb,
+    ExtensionContext, ExtensionEvent, Host, HostedAsidePhase, HostedConfig, HostedFolder,
+    HostedGesture, HostedKind, HostedRefusal, HostedSession, HostedSessionChanged, HostedSetAside,
+    HostedState, OpenSession, Operation, OperationApplied, ResourceKind, Verb, WaitReason,
 };
 use tower::ServiceExt;
 
@@ -114,8 +117,14 @@ pub struct FakeHost {
     opened: Mutex<Vec<(Actor, OpenSession)>>,
     /// The primary repository of the Projets that have one.
     repositories: Mutex<HashMap<String, String>>,
-    /// The Cap de sessions concurrentes; none by default.
+    /// How many sessions hold a place at once; no limit by default.
     cap: Mutex<Option<usize>>,
+    /// Why no session opens in a folder of the machine, when none does.
+    path_refused: Mutex<Option<String>>,
+    /// What a session set aside was resumed with, by its key, in order.
+    resumed: Mutex<Vec<(Actor, String, Option<String>)>>,
+    /// The core refuses to forget a session.
+    no_forgetting: Mutex<bool>,
     /// The core refuses to terminate a session (the Operation denied).
     no_termination: Mutex<bool>,
     /// What was laid in the input of a session, by its key, in order.
@@ -125,6 +134,13 @@ pub struct FakeHost {
     /// The sessions forgotten, by key, in order.
     forgotten: Mutex<Vec<String>>,
 }
+
+/// Where a session works on a Runner, as the daemon mirrors it.
+pub const MIRROR: &str = "/home/pdo/.pdo/runs";
+
+/// Why no session opens in a folder of the machine, under [`FakeHost::refuse_paths`].
+pub const PATH_REFUSED: &str =
+    "a session does not open in a folder of the daemon's machine: open it on a repository";
 
 /// The home folder of the fake daemon.
 pub const HOME: &str = "/home/pdo";
@@ -202,7 +218,60 @@ impl FakeHost {
             .insert(id.to_string(), path.to_string());
     }
 
-    /// At most `cap` sessions live at once.
+    /// No session opens in a folder of the machine from now on, or one does
+    /// again.
+    pub fn refuse_paths(&self, refuse: bool) {
+        *self.path_refused.lock().unwrap() = refuse.then(|| PATH_REFUSED.to_string());
+    }
+
+    /// The session `key` was recorded before the sessions were Runs.
+    pub fn of_before(&self, key: &str) {
+        self.change(key, |session| {
+            session.id = format!("pdo-hosted-{}", &key[..8.min(key.len())]);
+            session.run_id = None;
+        });
+    }
+
+    /// The core holds `session` too, whatever opened it.
+    pub fn hold(&self, session: HostedSession) {
+        self.sessions.lock().unwrap().push(session);
+    }
+
+    /// The session `key` gave its place back while it waited with `question`:
+    /// the event `on_event` receives.
+    pub fn set_aside(&self, key: &str, question: &str) -> Value {
+        self.change(key, |session| {
+            session.state = HostedState::AwaitingUser;
+            session.wait_message = Some(question.to_string());
+            session.set_aside = Some(HostedSetAside::new("2027-01-01T10:00:00Z"));
+        })
+    }
+
+    /// What the session `key` was resumed with, in order, by whom.
+    pub fn resumed(&self, key: &str) -> Vec<(Actor, Option<String>)> {
+        let resumed = self.resumed.lock().unwrap();
+        let of_key = resumed.iter().filter(|(_, k, _)| k == key);
+        of_key
+            .map(|(actor, _, answer)| (actor.clone(), answer.clone()))
+            .collect()
+    }
+
+    /// The core refuses (or no longer refuses) to forget the sessions.
+    pub fn refuse_forgetting(&self, refuse: bool) {
+        *self.no_forgetting.lock().unwrap() = refuse;
+    }
+
+    fn change(&self, key: &str, change: impl FnOnce(&mut HostedSession)) -> Value {
+        let mut sessions = self.sessions.lock().unwrap();
+        let session = sessions
+            .iter_mut()
+            .find(|s| s.key == key)
+            .expect("a session");
+        change(session);
+        HostedSessionChanged::new(session.clone()).to_event()
+    }
+
+    /// At most `cap` sessions hold a place at once: the next one waits.
     pub fn cap(&self, cap: usize) {
         *self.cap.lock().unwrap() = Some(cap);
     }
@@ -225,17 +294,14 @@ impl FakeHost {
     /// The core changes the state of the session `key` (its agent waits, its
     /// process exits…): the event `on_event` receives.
     pub fn set_state(&self, key: &str, state: HostedState, message: Option<&str>) -> Value {
-        let mut sessions = self.sessions.lock().unwrap();
-        let session = sessions
-            .iter_mut()
-            .find(|s| s.key == key)
-            .expect("a session");
-        session.state = state;
-        session.wait_message = message.map(str::to_string);
-        if state == HostedState::Ended {
-            session.end_reason = Some(EndReason::Exited);
-        }
-        HostedSessionChanged::new(session.clone()).to_event()
+        self.change(key, |session| {
+            session.state = state;
+            session.wait_message = message.map(str::to_string);
+            session.waiting = None;
+            if state == HostedState::Ended {
+                session.end_reason = Some(EndReason::Exited);
+            }
+        })
     }
 
     fn live_count(&self) -> usize {
@@ -247,16 +313,21 @@ impl FakeHost {
             .count()
     }
 
-    /// A full Cap's refusal, if it is full.
-    fn full(&self) -> Option<HostedRefusal> {
-        let cap = (*self.cap.lock().unwrap())?;
-        let live = self.live_count();
-        (live >= cap).then(|| {
-            HostedRefusal::new(
-                409,
-                format!("session cap reached ({live}/{cap} live sessions)"),
-            )
-        })
+    /// `session`, started: it runs, or waits for a place when none is left.
+    fn start(&self, session: &mut HostedSession) {
+        let full = self
+            .cap
+            .lock()
+            .unwrap()
+            .is_some_and(|cap| self.live_count() >= cap);
+        session.end_reason = None;
+        session.waiting = full.then(|| {
+            WaitReason::new("Every Runner that can carry it is full").with_remedy("Add a Runner")
+        });
+        session.state = match full {
+            true => HostedState::Starting,
+            false => HostedState::Running,
+        };
     }
 
     /// The core refuses (or no longer refuses) to terminate the sessions.
@@ -355,37 +426,70 @@ impl Host for FakeHost {
                 format!("hosted session `{}` exists already", open.key),
             )));
         }
-        let cwd = match &open.folder {
-            HostedFolder::Path { path } => path.clone(),
-            HostedFolder::ProjectRepo => {
-                let project = open.project.clone().unwrap_or_default();
-                match self.repositories.lock().unwrap().get(&project) {
-                    Some(path) => path.clone(),
-                    None => {
-                        return ready(Err(HostedRefusal::new(
-                            400,
-                            format!("the Projet `{project}` has no primary repository"),
-                        )))
-                    }
-                }
-            }
-            _ => HOME.to_string(),
-        };
-        if let Some(refusal) = self.full() {
-            return ready(Err(refusal));
+        let bad = |message: String| ready(Err(HostedRefusal::new(400, message)));
+        if open.kind == HostedKind::Shell {
+            return bad("a session is the work of an agent".into());
         }
+        if let Some(refused) = open.display_refusal() {
+            return bad(refused);
+        }
+        let project = open.project.clone();
+        let primary = project
+            .as_ref()
+            .and_then(|p| self.repositories.lock().unwrap().get(p).cloned());
+        let run = format!("run-{}", &open.key[..8.min(open.key.len())]);
+        let mut folder = open.folder.clone();
+        if folder == HostedFolder::Unset {
+            folder = match &primary {
+                Some(_) => HostedFolder::ProjectRepo,
+                None => HostedFolder::Home,
+            };
+        }
+        let on_the_machine = !matches!(
+            folder,
+            HostedFolder::RepositoryCopy { .. } | HostedFolder::Empty
+        );
+        if on_the_machine {
+            if let Some(reason) = self.hosted_path_refused() {
+                return ready(Err(HostedRefusal::new(409, reason)));
+            }
+        }
+        let cwd = match &folder {
+            HostedFolder::Path { path } => path.clone(),
+            HostedFolder::ProjectRepo => primary.clone().unwrap_or_default(),
+            HostedFolder::Home => HOME.to_string(),
+            HostedFolder::RepositoryCopy { repository, .. } => {
+                let Some(project) = project else {
+                    return bad("a repository of a project was asked for, in none".into());
+                };
+                let Some(primary) = primary else {
+                    return bad(format!(
+                        "project `{project}` has no repository: add one to it"
+                    ));
+                };
+                // The Projets of the tests have one repository.
+                if let Some(other) = repository.as_ref().filter(|r| **r != primary) {
+                    return bad(format!(
+                        "repository `{other}` is not a member of project `{project}`"
+                    ));
+                }
+                format!("{MIRROR}/{run}/worktree")
+            }
+            _ => format!("{MIRROR}/{run}/work"),
+        };
         let mut session = HostedSession::new(
-            format!("pdo-hosted-{}", &open.key[..8.min(open.key.len())]),
+            format!("pdo-{run}-__session__-iter-1"),
             "canvas",
             &open.key,
             open.kind,
             cwd,
         );
         session.config = open.config.clone();
-        session.folder = open.folder.clone();
+        session.folder = folder;
+        session.run_id = Some(run);
         session.project = open.project.clone();
         session.started_by = Some(actor.clone());
-        session.state = HostedState::Running;
+        self.start(&mut session);
         if !*self.drops_pilot_guard.lock().unwrap() {
             session.pilot_guard = open.pilot_guard.clone();
         }
@@ -416,6 +520,8 @@ impl Host for FakeHost {
             session.state = HostedState::Ended;
             session.end_reason = Some(EndReason::Terminated);
             session.wait_message = None;
+            session.waiting = None;
+            session.set_aside = None;
         }
         ready(Ok(session.clone()))
     }
@@ -424,22 +530,67 @@ impl Host for FakeHost {
         if self.session(key).is_some_and(|s| s.state.is_live()) {
             return ready(Err(HostedRefusal::new(409, "the session is not ended")));
         }
-        if let Some(refusal) = self.full() {
-            return ready(Err(refusal));
-        }
-        let mut sessions = self.sessions.lock().unwrap();
-        let Some(session) = sessions.iter_mut().find(|s| s.key == key) else {
+        let Some(mut session) = self.session(key) else {
             return ready(Err(HostedRefusal::new(404, "no such session")));
         };
-        session.state = HostedState::Running;
-        session.end_reason = None;
+        if session.kind == HostedKind::Shell {
+            return ready(Err(HostedRefusal::new(
+                400,
+                "a session is the work of an agent",
+            )));
+        }
+        self.start(&mut session);
         session.started_by = Some(actor.clone());
-        ready(Ok(session.clone()))
+        self.change(key, |held| *held = session.clone());
+        ready(Ok(session))
+    }
+
+    fn hosted_path_refused(&self) -> Option<String> {
+        self.path_refused.lock().unwrap().clone()
+    }
+
+    /// As the core does: a session set aside only; it runs again with its
+    /// answer, or waits for a place.
+    fn resume_session(&self, actor: &Actor, key: &str, answer: Option<&str>) -> HostedGesture {
+        let Some(mut session) = self.session(key) else {
+            return ready(Err(HostedRefusal::new(404, "no such session")));
+        };
+        let Some(mut aside) = session.set_aside.take() else {
+            return ready(Err(HostedRefusal::new(409, "the session is not set aside")));
+        };
+        self.resumed.lock().unwrap().push((
+            actor.clone(),
+            key.to_string(),
+            answer.map(str::to_string),
+        ));
+        // The session itself is among the live ones.
+        let full = self
+            .cap
+            .lock()
+            .unwrap()
+            .is_some_and(|cap| self.live_count() > cap);
+        if full {
+            aside.phase = HostedAsidePhase::Waiting;
+            aside.answered = answer.is_some();
+            session.set_aside = Some(aside);
+            session.waiting = Some(WaitReason::new("Every Runner that can carry it is full"));
+        } else {
+            session.state = HostedState::Running;
+            session.wait_message = None;
+        }
+        self.change(key, |held| *held = session.clone());
+        ready(Ok(session))
     }
 
     /// As the core does: an ended session only, its record erased and its
     /// key free again.
     fn forget_session(&self, _actor: &Actor, key: &str) -> HostedGesture {
+        if *self.no_forgetting.lock().unwrap() {
+            return ready(Err(HostedRefusal::new(
+                403,
+                "operation refused: not yours to forget",
+            )));
+        }
         let mut sessions = self.sessions.lock().unwrap();
         let Some(at) = sessions.iter().position(|s| s.key == key) else {
             return ready(Err(HostedRefusal::new(404, "no such session")));
@@ -481,10 +632,11 @@ impl Host for FakeHost {
                 format!("operation refused: {reason}"),
             )));
         }
-        if !matches!(
+        let running = matches!(
             session.state,
             HostedState::Running | HostedState::AwaitingUser
-        ) {
+        );
+        if !running || session.set_aside.is_some() {
             return ready(Err(HostedRefusal::new(
                 409,
                 format!("the hosted session `{key}` is not running"),

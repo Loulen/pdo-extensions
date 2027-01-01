@@ -7,9 +7,10 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import type { CanvasNode } from "./api";
-import NodeCard, { NodesContext } from "./NodeCard";
+import NodeCard from "./NodeCard";
 import NodeDrawer, { popupOpen } from "./NodeDrawer";
 import { FakeApi } from "./test/fakeApi";
+import NodeBoard from "./test/nodeBoard";
 
 /** The board as far as the drawer goes: its nodes, the node detailed. */
 function Board({
@@ -27,28 +28,9 @@ function Board({
   onFullScreen?: (id: string) => void;
   expose?: (set: (node: CanvasNode) => void) => void;
 }) {
-  const [nodes, setNodes] = useState(() => new Map(api.nodeStore));
   const [details, setDetails] = useState<string | null>(initial);
-  expose?.((node) => setNodes((held) => new Map(held).set(node.id, node)));
-  const never = () => Promise.reject(new Error("not here"));
   return (
-    <NodesContext.Provider
-      value={{
-        nodes,
-        catalog: null,
-        defaultFolder: "/code/app",
-        canWrite: true,
-        canOpenTerminal: true,
-        canChooseFolder: true,
-        justPosed: new Set(),
-        start: never,
-        rename: never,
-        terminate: never,
-        relaunch: never,
-        details,
-        showDetails: setDetails,
-      }}
-    >
+    <NodeBoard api={api} details={details} showDetails={setDetails} expose={expose}>
       {cards.map((id) => (
         <NodeCard key={id} nodeId={id} />
       ))}
@@ -61,7 +43,7 @@ function Board({
           onFullScreen={onFullScreen}
         />
       )}
-    </NodesContext.Provider>
+    </NodeBoard>
   );
 }
 
@@ -74,7 +56,7 @@ describe("the detail of a node", () => {
   it("composes the core's bricks of its session, Details in the order of the design", async () => {
     const api = new FakeApi();
     const node = await running(api);
-    const session = `pdo-hosted-${node.id}`;
+    const session = node.session!.id;
     const goTo = vi.fn();
     const full = vi.fn();
     render(<Board api={api} initial={node.id} onGoTo={goTo} onFullScreen={full} />);
@@ -186,7 +168,7 @@ describe("the detail of a node", () => {
     const ended = await api.terminateNode(node.id);
     act(() => set(ended));
     expect(screen.getByTestId("node-drawer")).toHaveAttribute("data-state", "ended");
-    expect(screen.getByTestId("brick-header")).toHaveAttribute("data-session", `pdo-hosted-${node.id}`);
+    expect(screen.getByTestId("brick-header")).toHaveAttribute("data-session", node.session!.id);
   });
 
   it("closes once its node has no session to show", async () => {

@@ -2,6 +2,7 @@
 //! (`~/.pdo/extensions/canvas/canvas.db`), and its migrations. An image's
 //! bytes live in the database too, once per Canvas.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
@@ -10,7 +11,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use crate::application::{SaveOutcome, Store, StoreError};
 use crate::domain::image::{Rect, Render};
-use crate::domain::{Canvas, Element, FileMeta, Node, NodeConfig, NodeKind};
+use crate::domain::{Canvas, CopyChoice, Element, FileMeta, Node, NodeConfig};
 
 /// The database file, in the data folder.
 pub const FILE: &str = "canvas.db";
@@ -21,6 +22,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0001_canvases.sql"),
     include_str!("../../migrations/0002_renders.sql"),
     include_str!("../../migrations/0003_nodes.sql"),
+    include_str!("../../migrations/0004_session_runs.sql"),
 ];
 
 pub struct SqliteStore {
@@ -103,32 +105,31 @@ fn canvas(row: &Row<'_>) -> rusqlite::Result<Canvas> {
     })
 }
 
-const NODE_COLUMNS: &str = "id, canvas_id, kind, name, folder, harness, model, effort, prompt, \
-     created_at, created_by, updated_at";
+/// The columns of a node. `kind` stays in its table, always `agent`.
+const NODE_COLUMNS: &str = "id, canvas_id, name, folder, harness, model, effort, prompt, \
+     created_at, created_by, updated_at, repository, branch, no_repository, stopped_by_update";
 
 fn node(row: &Row<'_>) -> rusqlite::Result<Node> {
-    let kind: String = row.get(2)?;
     Ok(Node {
         id: row.get(0)?,
         canvas_id: row.get(1)?,
-        kind: NodeKind::parse(&kind).map_err(|e| {
-            rusqlite::Error::FromSqlConversionFailure(
-                2,
-                rusqlite::types::Type::Text,
-                Box::new(std::io::Error::other(e.0)),
-            )
-        })?,
-        name: row.get(3)?,
-        folder: row.get(4)?,
+        name: row.get(2)?,
+        folder: row.get(3)?,
         config: NodeConfig {
-            harness: row.get(5)?,
-            model: row.get(6)?,
-            effort: row.get(7)?,
-            prompt: row.get(8)?,
+            harness: row.get(4)?,
+            model: row.get(5)?,
+            effort: row.get(6)?,
+            prompt: row.get(7)?,
         },
-        created_at: row.get(9)?,
-        created_by: row.get(10)?,
-        updated_at: row.get(11)?,
+        created_at: row.get(8)?,
+        created_by: row.get(9)?,
+        updated_at: row.get(10)?,
+        copy: CopyChoice {
+            repository: row.get(11)?,
+            branch: row.get(12)?,
+            no_repository: row.get(13)?,
+        },
+        stopped_by_update: row.get(14)?,
     })
 }
 
@@ -475,13 +476,12 @@ impl Store for SqliteStore {
         self.connection()
             .execute(
                 &format!(
-                    "INSERT INTO nodes ({NODE_COLUMNS}) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+                    "INSERT INTO nodes ({NODE_COLUMNS}, kind) VALUES \
+                     (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 'agent')"
                 ),
                 params![
                     n.id,
                     n.canvas_id,
-                    n.kind.as_str(),
                     n.name,
                     n.folder,
                     n.config.harness,
@@ -490,7 +490,11 @@ impl Store for SqliteStore {
                     n.config.prompt,
                     n.created_at,
                     n.created_by,
-                    n.updated_at
+                    n.updated_at,
+                    n.copy.repository,
+                    n.copy.branch,
+                    n.copy.no_repository,
+                    n.stopped_by_update
                 ],
             )
             .map(|_| ())
@@ -500,21 +504,34 @@ impl Store for SqliteStore {
     fn update_node(&self, n: &Node) -> Result<(), StoreError> {
         self.connection()
             .execute(
-                "UPDATE nodes SET kind = ?2, name = ?3, folder = ?4, harness = ?5, model = ?6, \
-                 effort = ?7, prompt = ?8, updated_at = ?9 WHERE id = ?1",
+                "UPDATE nodes SET name = ?2, folder = ?3, harness = ?4, model = ?5, effort = ?6, \
+                 prompt = ?7, updated_at = ?8, repository = ?9, branch = ?10, \
+                 no_repository = ?11, stopped_by_update = ?12 WHERE id = ?1",
                 params![
                     n.id,
-                    n.kind.as_str(),
                     n.name,
                     n.folder,
                     n.config.harness,
                     n.config.model,
                     n.config.effort,
                     n.config.prompt,
-                    n.updated_at
+                    n.updated_at,
+                    n.copy.repository,
+                    n.copy.branch,
+                    n.copy.no_repository,
+                    n.stopped_by_update
                 ],
             )
             .map(|_| ())
             .map_err(storage)
+    }
+
+    fn removed_terminals(&self) -> Result<HashSet<String>, StoreError> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare("SELECT id FROM removed_terminals")
+            .map_err(storage)?;
+        let rows = statement.query_map([], |r| r.get(0)).map_err(storage)?;
+        rows.collect::<Result<_, _>>().map_err(storage)
     }
 }

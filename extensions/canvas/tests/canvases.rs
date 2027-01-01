@@ -43,7 +43,7 @@ async fn a_canvas_is_created_in_at_most_one_project() {
         created["rights"],
         json!({
             "write": true, "trash": true, "restore": true, "purge": true,
-            "open_terminal": true, "choose_folder": true,
+            "choose_folder": true,
             "refusals": {},
         })
     );

@@ -3,6 +3,8 @@
 //! sent to nodes are kept. The core's mechanisms (authorization, events) come through the
 //! API's own port, [`pdo_extension_kit::Host`].
 
+use std::collections::HashSet;
+
 use crate::domain::image::{Frame, Render};
 use crate::domain::{Canvas, Element, FileMeta, Node};
 
@@ -85,6 +87,9 @@ pub trait Store: Send + Sync {
     fn insert_node(&self, node: &Node) -> Result<(), StoreError>;
     /// Writes everything of `node` but its Canvas and its creation.
     fn update_node(&self, node: &Node) -> Result<(), StoreError>;
+    /// The ids of the Terminals the update took off the Canvases (ADR-0014):
+    /// no Element shows one again.
+    fn removed_terminals(&self) -> Result<HashSet<String>, StoreError>;
 }
 
 /// What the rasterizer could not do with an SVG.
@@ -104,13 +109,32 @@ pub trait Raster: Send + Sync {
     fn standalone(&self, svg: &str) -> String;
 }
 
-/// Where the images sent to nodes are kept: the extension's data folder, out
-/// of any repository of the user's. Its failures are a store's
-/// ([`StoreError::Storage`]): the daemon could not write.
+/// An image sent to a node, as kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptImage {
+    /// The absolute path of its file, on the daemon's machine.
+    pub path: String,
+    /// The name of its file, which the node asks it by.
+    pub file: String,
+}
+
+/// Where the images sent to nodes are kept, those of each node apart: the
+/// extension's data folder, out of any repository of the user's. Its failures
+/// are a store's ([`StoreError::Storage`]): the daemon could not write.
 pub trait Sends: Send + Sync {
-    /// Keeps `bytes` in a new file `<stem>-<unique>.<extension>`: its
-    /// absolute path.
-    fn keep(&self, stem: &str, extension: &str, bytes: &[u8]) -> Result<String, StoreError>;
-    /// Deletes the file `path` kept, the send having failed.
-    fn discard(&self, path: &str);
+    /// Keeps `bytes`, sent to the node `node`, in a new file
+    /// `<stem>-<unique>.<extension>`.
+    fn keep(
+        &self,
+        node: &str,
+        stem: &str,
+        extension: &str,
+        bytes: &[u8],
+    ) -> Result<KeptImage, StoreError>;
+    /// The image `file` sent to the node `node`; `None` when there is none.
+    fn read(&self, node: &str, file: &str) -> Result<Option<Vec<u8>>, StoreError>;
+    /// Deletes the image `file` sent to `node`, the send having failed.
+    fn discard(&self, node: &str, file: &str);
+    /// Deletes every image sent to `node`, gone for good.
+    fn forget(&self, node: &str);
 }

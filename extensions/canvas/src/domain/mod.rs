@@ -1,6 +1,6 @@
 //! The rules of `canvas`, pure: what a Canvas is (its name, its Projet, the
 //! Trash), how its scene reconciles, Element by Element, the geometry of its
-//! image (ADR-0011), its `.excalidraw` file, its Nodes de canvas (ADR-0010),
+//! image (ADR-0011), its `.excalidraw` file, its Nodes de canvas (ADR-0014),
 //! what is sent to them.
 
 pub mod canvas;
@@ -11,7 +11,7 @@ pub mod scene;
 pub mod send;
 
 pub use canvas::{Canvas, CanvasState};
-pub use node::{Node, NodeConfig, NodeKind};
+pub use node::{CopyChoice, Node, NodeConfig, NodeKind};
 pub use scene::{Element, FileMeta, SceneError};
 
 /// A rule of the domain that a request breaks: answered `400`.

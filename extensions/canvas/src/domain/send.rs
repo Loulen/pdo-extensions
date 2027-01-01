@@ -56,6 +56,26 @@ pub fn file_stem(name: Option<&str>) -> String {
     }
 }
 
+/// The line laid in the input of a node that does not work in a folder of the
+/// daemon's machine, where no path of it is read: the command that writes the
+/// image `file` where the agent is, and the file it writes, then a space for
+/// what the person types next. No Enter.
+pub fn fetched_line(file: &str) -> String {
+    format!("[image: `pdo ext canvas image {file} > /tmp/{file}`] ")
+}
+
+/// Whether `name` is the file of an image sent, as [`file_stem`] and
+/// [`image_extension`] name one: never a path.
+pub fn valid_file(name: &str) -> bool {
+    let named = name
+        .rsplit_once('.')
+        .is_some_and(|(stem, ext)| !stem.is_empty() && !ext.is_empty() && !stem.contains('.'));
+    named
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || "-_.".contains(c))
+}
+
 /// The line laid in a node's input for the file `path`: its path, quoted the
 /// way a terminal quotes a file dropped on it when it holds more than plain
 /// characters, then a space for what the person types next. No Enter.
@@ -92,6 +112,24 @@ mod tests {
         assert_eq!(file_stem(Some("C:\\shots\\Screen shot.png")), "Screen-shot");
         assert_eq!(file_stem(Some("..")), "image");
         assert_eq!(file_stem(None), "image");
+    }
+
+    #[test]
+    fn an_image_to_fetch_is_laid_as_its_command() {
+        assert_eq!(
+            fetched_line("selection-1a2b.png"),
+            "[image: `pdo ext canvas image selection-1a2b.png > /tmp/selection-1a2b.png`] "
+        );
+    }
+
+    #[test]
+    fn the_file_of_an_image_is_never_a_path() {
+        assert!(valid_file("selection-1a2b.png"));
+        for path in [
+            "", "..", "a", ".png", "a/b.png", "../b.png", "a..png", "a\\b.png",
+        ] {
+            assert!(!valid_file(path), "{path}");
+        }
     }
 
     #[test]

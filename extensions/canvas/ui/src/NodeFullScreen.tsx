@@ -13,8 +13,8 @@ import { Kbd, SessionTerminal } from "@pdo/extension-ui";
 import type { CanvasNode } from "./api";
 import { DetailsButton } from "./NodeDrawer";
 import NodeHeader from "./NodeHeader";
-import { Ended, FullScreenButton, NodesContext, useNodeGestures, type NodesContext as Context } from "./NodeCard";
-import { harnessLine } from "./nodes";
+import { NodeEnded } from "./NodeStandings";
+import { FullScreenButton, NodeBody, NodesContext, useNodeGestures, type NodesContext as Context } from "./NodeCard";
 import { cn } from "./cn";
 
 /** The edge of the full screen: the state's colour. */
@@ -69,7 +69,7 @@ export default function NodeFullScreen({ nodeId, onLeave }: { nodeId: string; on
 function Shown({ context, node }: { context: Context; node: CanvasNode }) {
   const gestures = useNodeGestures(context, node);
   const root = useRef<HTMLDivElement>(null);
-  const session = gestures.showsTerminal ? node.session!.id : null;
+  const session = gestures.showsTerminal && gestures.standing !== "set_aside" ? node.session!.id : null;
 
   // Its terminal takes the keys at once, once the core opened it.
   useEffect(() => {
@@ -94,7 +94,8 @@ function Shown({ context, node }: { context: Context; node: CanvasNode }) {
       <div className={cn("flex min-h-0 flex-1 flex-col overflow-hidden rounded border bg-surface-0 text-text", EDGE[node.state])}>
         <NodeHeader
           node={node}
-          harness={harnessLine(node, context.catalog)}
+          run={gestures.run}
+          harness={gestures.line}
           actRefusal={gestures.writeRefusal}
           driveRefusal={gestures.driveRefusal}
           busy={gestures.busy}
@@ -109,16 +110,21 @@ function Shown({ context, node }: { context: Context; node: CanvasNode }) {
           }
           tall
         />
-        {session ? (
-          <div className="pdo-node-terminal flex min-h-0 flex-1 flex-col" data-testid="node-terminal">
-            <SessionTerminal session={session} />
-          </div>
+        {gestures.live ? (
+          <NodeBody
+            context={context}
+            node={node}
+            gestures={gestures}
+            terminal={
+              <div className="pdo-node-terminal flex min-h-0 flex-1 flex-col" data-testid="node-terminal">
+                <SessionTerminal session={node.session!.id} />
+              </div>
+            }
+          />
         ) : node.state === "ended" ? (
-          <Ended node={node} />
+          <NodeEnded node={node} project={context.project} />
         ) : (
-          <div className="flex flex-1 items-center justify-center bg-surface-1 text-sm text-text-3">
-            {gestures.live ? "You may not drive this node" : "Not started yet"}
-          </div>
+          <div className="flex flex-1 items-center justify-center bg-surface-1 text-sm text-text-3">Not started yet</div>
         )}
         <div
           className="flex h-7 shrink-0 items-center gap-2 border-t border-line bg-surface-1 px-3 text-xs text-text-3"

@@ -62,16 +62,20 @@ Each open Canvas holds a WebSocket with the daemon: what one person saves reache
 <tr>
 <td width="50%" valign="middle">
 
-### Agent and Terminal nodes
+### Agent nodes
 
-Draw an Agent or a Terminal on the Canvas. Each is a hosted session of PDO, outside any Run, with its own detail drawer.
+Pose an agent on the Canvas and talk to it there. It works in its own copy of a repository of the
+Project, on a branch of its own, or in a folder of your machine where the instance allows one.
 
-[Docs →](docs/adr/0010-node-de-canvas-session-hebergee.md)
+[Docs →](docs/adr/0014-node-de-canvas-run-de-session.md)
 
 </td>
-<td width="50%">
-  <!-- scene: nodes -->
-  <a href="docs/adr/0010-node-de-canvas-session-hebergee.md"><picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/readme/nodes.jpg"><source srcset="docs/assets/readme/nodes.gif" type="image/gif"><img src="docs/assets/readme/nodes.jpg" alt="Placing a Terminal node under the flow, then running git log and ls in it" width="100%" /></picture></a>
+<td width="50%" valign="middle">
+
+- **It waits its turn.** With no free place, the node says its place in the line and starts by itself.
+- **It gives its place back while it waits for you.** Set aside, its conversation and its question stay on the Canvas; your answer resumes it.
+- **Send it a drawing.** « Send to node… » on a selection puts its image in the agent's prompt.
+
 </td>
 </tr>
 </table>
@@ -114,8 +118,17 @@ From a folder, for a build you made yourself: `make build` at the root of the re
 
 The data lives in `~/.pdo/extensions/canvas/` (`canvas.db`, `views/`, the images sent to nodes), and
 that is the same folder the extension used when a Distribution compiled it in: installing it on an
-instance that had it compiled finds the boards, views and files, with no migration. Removing the
+instance that had it compiled finds the boards, views and files, with nothing to do. Removing the
 extension keeps this folder.
+
+### Updating from 0.4 or before
+
+A node is now a Run of PDO (contract 1.17: update PDO first). On the first start:
+
+- **open agents stop.** Each node keeps its name, its configuration and its prompt; **Relaunch** opens
+  a new conversation, in a copy of the repository where the instance lets no folder be chosen.
+- **Terminals disappear** from the drawings, those in the Trash included. Nothing else of the drawing
+  changes.
 
 ---
 
@@ -128,12 +141,12 @@ everything is allowed.
 | Right | What it allows |
 |---|---|
 | Read | see and open a Canvas (view mode for a Reader), `view`, `export` |
-| Write | create, draw, rename, attach, move to the Trash, restore; place, start, terminate and relaunch Agent nodes in the default folder |
+| Write | create, draw, rename, attach, move to the Trash, restore; place, start, resume, terminate and relaunch nodes, except in a chosen folder |
 | Delete | delete for good from the Trash |
 
-A second Resource, `canvas/machine`, carries two named actions: `open_terminal` (a Terminal node, a
-shell on the daemon's machine) and `choose_folder` (a folder other than the default one). A node
-that takes one is opened with it as its pilot guard: only who holds it sees, drives, terminates,
+A second Resource, `canvas/machine`, carries one named action, `choose_folder`: a folder of the
+daemon's machine other than the default one, where the instance lets one be chosen. A node that takes
+it is opened with it as its pilot guard: only who holds it sees, drives, terminates,
 relaunches, configures, renames, deletes from the scene or adds to it that node, even through the address of its session's terminal. This needs
 a PDO that knows the pilot guard; on an older one, canvas refuses to start such a node.
 
@@ -155,11 +168,11 @@ make build   # the screen, the executable, dist/canvas/
 (`on_event`, `session_env`, `session_preamble`: no other is called), what canvas adds (its screen,
 its command `pdo ext canvas`, its web addresses under `/ext/canvas/`), from which PDO writes the
 powers it shows before an install, and the Version de contrat the extension is built for (Extension
-API 1.7). A test ([`tests/release.rs`](tests/release.rs)) keeps it equal to what the code does.
+API 1.17). A test ([`tests/release.rs`](tests/release.rs)) keeps it equal to what the code does.
 
 ### The screen
 
-Excalidraw 0.18 has no API to add a tool to its toolbar: the Agent and Terminal tools are rendered
+Excalidraw 0.18 has no API to add a tool to its toolbar: the Agent tool is rendered
 in a slot placed after the eraser, and placed again when Excalidraw rebuilds its toolbar
 (`NodeTools.tsx`). Excalidraw draws a link icon on every embeddable: the build removes it from the
 nodes (`vite.config.ts`, `noLinkIconOnNodes`) and fails when `renderLinkIcon` changes shape after an

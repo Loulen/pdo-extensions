@@ -1,26 +1,10 @@
 // The Nodes de canvas outside React (CAN-5): the link of their Element, what
-// their form sends, how a refusal reads, how they show on the image.
+// their form sends, how they show on the image.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CanvasNode } from "./api";
-import { activatedByClick, centeredScroll, elementId, NODE_MIN_SIZE, NODE_SIZE, posedRect, formToSend, harnessLine, isNodeElement, nodeIdOf, nodeLink, refusalText } from "./nodes";
+import { aNode } from "./test/nodeBoard";
+import { activatedByClick, centeredScroll, elementId, NODE_MIN_SIZE, NODE_SIZE, posedRect, formToSend, harnessLine, isNodeElement, nodeIdOf, nodeLink } from "./nodes";
 import { nodesAsFrames } from "./sceneNodes";
 import { forImage } from "./render";
-
-const node = (extra: Partial<CanvasNode> = {}): CanvasNode => ({
-  id: "n1",
-  canvas_id: "c1",
-  kind: "agent",
-  name: "Infra",
-  folder: null,
-  config: { harness: null, model: null, effort: null, prompt: null },
-  state: "not_started",
-  session: null,
-  link: "pdo-canvas-node:n1",
-  created_at: "",
-  created_by: "",
-  updated_at: "",
-  ...extra,
-});
 
 describe("the nodes of a canvas", () => {
   it("are the embeddables whose link names a node", () => {
@@ -34,37 +18,35 @@ describe("the nodes of a canvas", () => {
     expect(isNodeElement({ type: "embeddable", link: "https://example.com" })).toBe(false);
   });
 
-  it("send their form: the default folder as null, a Terminal without configuration", () => {
-    const values = { name: " Infra ", folder: "  ", harness: "claude", model: null, effort: "", prompt: "  " };
-    expect(formToSend("agent", values)).toEqual({
-      name: "Infra",
-      folder: null,
-      harness: "claude",
-      model: null,
-      effort: null,
-      prompt: null,
+  it("send their form: the place it showed, the defaults as null", () => {
+    const values = {
+      name: " Infra ", folder: "  ", repository: null, branch: null, no_repository: false,
+      harness: "claude", model: null, effort: "", prompt: "  ",
+    };
+    const config = { harness: "claude", model: null, effort: null, prompt: null };
+    expect(formToSend(values, "folder")).toEqual({ name: "Infra", folder: null, ...config });
+    expect(formToSend({ ...values, folder: "/srv" }, "folder")).toMatchObject({ folder: "/srv" });
+    // In a copy: no folder is named, whatever was typed before.
+    const copy = { ...values, folder: "/srv", repository: "/code/api", branch: "develop" };
+    expect(formToSend(copy, "copy")).toEqual({
+      name: "Infra", repository: "/code/api", branch: "develop", no_repository: false, ...config,
     });
-    expect(formToSend("terminal", { ...values, folder: "/srv" })).toEqual({ name: "Infra", folder: "/srv" });
-  });
-
-  it("say a full Cap in the design's words, any other refusal as the daemon said it", () => {
-    expect(refusalText({ slug: "session_cap", message: "session cap reached (20/20 live sessions)" })).toBe(
-      "Session cap reached (20 / 20). Terminate a session, or raise the cap in Settings.",
-    );
-    expect(refusalText({ message: "session cap reached" })).toBe(
-      "Session cap reached. Terminate a session, or raise the cap in Settings.",
-    );
-    expect(refusalText({ slug: "operation_refused", message: "missing right" })).toBe("missing right");
+    expect(formToSend({ ...copy, no_repository: true }, "copy")).toEqual({
+      name: "Infra", repository: null, branch: null, no_repository: true, ...config,
+    });
+    // Nothing to choose: the repository a Projet of before had is not named.
+    expect(formToSend(copy, "empty")).toEqual({
+      name: "Infra", repository: null, branch: null, no_repository: false, ...config,
+    });
   });
 
   it("read their harness and model, the instance's defaults where they set none", () => {
     const catalog = { harnesses: [], defaultHarness: "claude", defaultModels: { claude: "sonnet" } };
-    expect(harnessLine(node(), catalog)).toBe("claude · sonnet");
-    expect(harnessLine(node({ config: { harness: "pi", model: "x", effort: null, prompt: null } }), catalog)).toBe("pi · x");
-    expect(harnessLine(node(), null)).toBeNull();
+    expect(harnessLine(aNode(), catalog)).toBe("claude · sonnet");
+    expect(harnessLine(aNode({ config: { harness: "pi", model: "x", effort: null, prompt: null } }), catalog)).toBe("pi · x");
+    expect(harnessLine(aNode(), null)).toBeNull();
     const unset = { harnesses: [], defaultHarness: null, defaultModels: {} };
-    expect(harnessLine(node(), unset)).toBe("claude");
-    expect(harnessLine(node({ kind: "terminal" }), catalog)).toBe("shell");
+    expect(harnessLine(aNode(), unset)).toBe("claude");
   });
 
   it("activate their terminal on a short click anywhere in their body, off a resize handle, selected or not", () => {
@@ -141,15 +123,15 @@ describe("posedRect", () => {
   // A node is posed as Excalidraw draws a rectangle: the press is a corner,
   // the release the opposite one.
   it("spans from the press to the release", () => {
-    expect(posedRect("terminal", { x: 100, y: 50 }, { x: 900, y: 650 })).toEqual({ x: 100, y: 50, width: 800, height: 600 });
+    expect(posedRect({ x: 100, y: 50 }, { x: 900, y: 650 })).toEqual({ x: 100, y: 50, width: 800, height: 600 });
   });
 
   it("spans backwards when dragged up and to the left", () => {
-    expect(posedRect("agent", { x: 900, y: 650 }, { x: 100, y: 50 })).toEqual({ x: 100, y: 50, width: 800, height: 600 });
+    expect(posedRect({ x: 900, y: 650 }, { x: 100, y: 50 })).toEqual({ x: 100, y: 50, width: 800, height: 600 });
   });
 
   it("never poses smaller than the minimum, from the corner pressed", () => {
-    expect(posedRect("agent", { x: 500, y: 500 }, { x: 450, y: 520 })).toEqual({
+    expect(posedRect({ x: 500, y: 500 }, { x: 450, y: 520 })).toEqual({
       x: 500 - NODE_MIN_SIZE.width,
       y: 500,
       width: NODE_MIN_SIZE.width,
@@ -158,6 +140,6 @@ describe("posedRect", () => {
   });
 
   it("gives a click without a drag the default size", () => {
-    expect(posedRect("terminal", { x: 10, y: 20 }, { x: 12, y: 23 })).toEqual({ x: 10, y: 20, ...NODE_SIZE.terminal });
+    expect(posedRect({ x: 10, y: 20 }, { x: 12, y: 23 })).toEqual({ x: 10, y: 20, ...NODE_SIZE });
   });
 });

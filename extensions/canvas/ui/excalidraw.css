@@ -82,15 +82,10 @@
   zoom: var(--pdo-node-zoom, 1);
 }
 
-/* The Agent and Terminal tools, among Excalidraw's own (NodeTools.tsx): the
-   slot lays them in the bar's flow; a tool one may not use stays visible,
-   greyed. */
+/* The Agent tool, among Excalidraw's own (NodeTools.tsx): the slot lays it in
+   the bar's flow. */
 .pdo-canvas .pdo-node-tools {
   display: contents;
-}
-.pdo-canvas .pdo-node-tool[aria-disabled="true"] {
-  opacity: 0.4;
-  cursor: not-allowed;
 }
 
 /* Nodes alone selected: no style panel at all (Layers and Actions included),

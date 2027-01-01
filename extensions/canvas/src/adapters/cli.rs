@@ -3,9 +3,13 @@
 //! of the invocation's Actor (`agent:<run>/<node>` from a node session). Every
 //! gesture of the UI's sidebar has its command (`docs/cli.md`).
 //!
-//! `view` writes the PNG of a Canvas in the extension's data folder (`views/`),
-//! `export` writes a file where the caller is (`--out`), `send` reads one
-//! there: the daemon runs on the caller's machine.
+//! A command runs in the daemon: a path it writes or reads is one of the
+//! daemon's machine. `view` writes the PNG of a Canvas in the extension's data
+//! folder (`views/`), `export` in the caller's folder, `send` reads a file. A
+//! caller on another machine (an agent on a Runner) takes the bytes on the
+//! standard output (`--out -`, `image`) and gives them on the standard input
+//! (`send <node> -`); a node that may be there is told so rather than given a
+//! path it cannot read.
 //!
 //! Text output by default; `--json` gives the API's JSON (with `link`, the
 //! Canvas's deep link). Exit codes: [`SUCCESS`], [`USAGE`], [`REFUSED`] (the
@@ -50,18 +54,22 @@ Usage:
                                               nodes are terminated)
   pdo ext canvas restore <canvas> [--json]    bring back from the trash
   pdo ext canvas purge <canvas> [--json]      delete a trashed canvas for good
-  pdo ext canvas view [<canvas>] [--zone x,y,w,h] [--out <file.png>] [--json]
+  pdo ext canvas view [<canvas>] [--zone x,y,w,h] [--out <file.png> | --out -] [--json]
   pdo ext canvas export <canvas> --format png|svg|excalidraw [--out <path> | --out -] [--json]
   pdo ext canvas node list [<canvas>] [--json]
-  pdo ext canvas node create <canvas> [--kind agent|terminal] [--name <name>]
-        [--folder <path>] [--harness <h>] [--model <m>] [--effort <e>]
+  pdo ext canvas node create <canvas> [--name <name>]
+        [--repository <path>] [--branch <branch>] [--no-repository] [--folder <path>]
+        [--harness <h>] [--model <m>] [--effort <e>]
         [--prompt <text> | --prompt -] [--start] [--json]
   pdo ext canvas node start <node> [--canvas <canvas>] [--json]
   pdo ext canvas node terminate <node> [--canvas <canvas>] [--json]
   pdo ext canvas node relaunch <node> [--canvas <canvas>] [--json]
+  pdo ext canvas node resume <node> [--answer <text> | --answer -]
+        [--canvas <canvas>] [--json]
   pdo ext canvas node configure <node> [--canvas <canvas>] [--name <name>]
         [--harness <h>] [--model <m>] [--effort <e>] [--prompt <text> | --prompt -] [--json]
-  pdo ext canvas send <node> <image> [--canvas <canvas>] [--json]
+  pdo ext canvas send <node> (<image> | - [--name <name>]) [--canvas <canvas>] [--json]
+  pdo ext canvas image <file> [--node <node>] [--canvas <canvas>]
   pdo ext canvas help
 
 <canvas> is a canvas id, or its exact name (`delete`, `rename`, `attach`, `view`
@@ -73,27 +81,39 @@ rights.
 gives its bounds, in canvas coordinates; `--zone x,y,w,h` (within those bounds)
 zooms on a zone. The image is the one the browser drew at its last save of the
 scene. `export` writes the file in the current folder unless --out (a folder or
-a file; `-` writes it on the standard output).
+a file).
 
-`view` without a canvas, from a canvas node (its agent or its terminal),
-shows that node's canvas.
+The files named here are on PDO's machine. From another one (an agent on a
+Runner), use the standard output and input:
+  pdo ext canvas view --out - > canvas.png      its bounds on the standard error
+  pdo ext canvas export <canvas> --format svg --out - > canvas.svg
+  pdo ext canvas send <node> - < shot.png
 
-A node is an Agent or a Terminal posed on a canvas: `node create` poses one,
-not started (`--start` starts it at once, as the browser's Start does). It
-works in the canvas's default folder (its project's primary repository, else
-the home) unless --folder; a Terminal and a folder of one's choice take the
-rights of `canvas/machine`. <node> is a node id, or its exact name (--canvas
-narrows the search to one canvas). `relaunch` resumes an agent's conversation
-when its harness can, a terminal gets a new shell; `configure` applies at the
-next relaunch. A full session cap refuses a start or a relaunch at once.
+`view` without a canvas, from a canvas node, shows that node's canvas.
+
+A node is an agent posed on a canvas: `node create` poses one, not started
+(`--start` starts it at once, as the browser's Start does). Where the instance
+allows a folder of PDO's machine, it works in the canvas's default one (its
+project's primary repository, else the home) unless --folder, which takes the
+rights of `canvas/machine`. Elsewhere, or with --repository or --branch, it
+works in its own copy of a repository of the project (the primary one unless
+--repository), on a new branch started from --branch (its default one); with
+--no-repository, or without a repository, in an empty folder. <node> is a node
+id, or its exact name (--canvas narrows the search to one canvas). A node
+started while every place is taken waits for one. `relaunch` resumes its
+conversation when its harness can; `configure` applies at the next relaunch.
+`resume` brings back a node set aside while it waited, with its answer if any.
 
 `send` drops an image (PNG, JPEG, GIF or WebP) into the prompt of a running
-agent node, as the browser's « Send to node… » does: the image is copied in
-PDO's data folder and a line with its absolute path waits in the agent's
-prompt, not submitted. Complete the instruction there and press Enter.
+node, as the browser's « Send to node… » does: the image is copied in PDO's
+data folder and a line that gives it waits in the agent's prompt, not
+submitted. Complete the instruction there and press Enter. The line is the
+absolute path of the image for a node in a folder of PDO's machine; elsewhere,
+the command that writes it where the agent is, `image <file>`, on the standard
+output.
 
 Exit codes: 0 success, 1 internal error, 2 usage, 3 refused (rights),
-4 not found or conflict (a full session cap included).
+4 not found or conflict.
 ";
 
 /// The states of a node that hold a session.
@@ -137,7 +157,8 @@ impl Failure {
 }
 
 /// What a command gives: its JSON (`--json`) and its text; or bytes, written
-/// as they are (`export --out -`).
+/// as they are on the standard output (`--out -`), what it says then going to
+/// the standard error.
 struct Output {
     json: Value,
     text: String,
@@ -157,6 +178,11 @@ struct Arguments {
     canvas: Option<String>,
     kind: Option<String>,
     name: Option<String>,
+    node: Option<String>,
+    repository: Option<String>,
+    branch: Option<String>,
+    no_repository: bool,
+    answer: Option<String>,
     folder: Option<String>,
     harness: Option<String>,
     model: Option<String>,
@@ -179,6 +205,11 @@ impl Arguments {
             canvas: None,
             kind: None,
             name: None,
+            node: None,
+            repository: None,
+            branch: None,
+            no_repository: false,
+            answer: None,
             folder: None,
             harness: None,
             model: None,
@@ -198,7 +229,11 @@ impl Arguments {
                 "--format" => Some((&mut parsed.format, "png, svg or excalidraw")),
                 "--out" => Some((&mut parsed.out, "a path")),
                 "--canvas" => Some((&mut parsed.canvas, "a canvas")),
-                "--kind" => Some((&mut parsed.kind, "agent or terminal")),
+                "--kind" => Some((&mut parsed.kind, "agent")),
+                "--node" => Some((&mut parsed.node, "a node")),
+                "--repository" => Some((&mut parsed.repository, "a repository of the project")),
+                "--branch" => Some((&mut parsed.branch, "a branch")),
+                "--answer" => Some((&mut parsed.answer, "a text, or - for the standard input")),
                 "--name" => Some((&mut parsed.name, "a name")),
                 "--folder" => Some((&mut parsed.folder, "an absolute path")),
                 "--harness" => Some((&mut parsed.harness, "a harness")),
@@ -223,6 +258,7 @@ impl Arguments {
                 "--trash" => parsed.trash = true,
                 "--none" | "--no-project" => parsed.none = true,
                 "--start" => parsed.start = true,
+                "--no-repository" => parsed.no_repository = true,
                 flag if flag.starts_with("--") => {
                     return Err(Failure::usage(format!("unknown option `{flag}`")))
                 }
@@ -251,7 +287,7 @@ struct Client<'a> {
     cwd: Option<&'a Path>,
     /// Where `view` writes its images.
     views: &'a Path,
-    /// The caller's standard input (`--prompt -`).
+    /// The caller's standard input (`--prompt -`, `--answer -`, `send <node> -`).
     stdin: &'a [u8],
 }
 
@@ -328,6 +364,18 @@ impl Client<'_> {
         } else {
             let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
             Err(Failure::from_api(status, &value))
+        }
+    }
+
+    /// Refuses a path for a caller that may not read it: a node that does not
+    /// work in a folder of the daemon's machine; `instead`: what it runs.
+    fn on_this_machine(&self, instead: &str) -> Result<(), Failure> {
+        match self.call(Method::GET, "/caller/node", None) {
+            Ok(node) if node["place"]["kind"] != "folder" => Err(Failure::usage(format!(
+                "files are on PDO's machine, which may not be yours: {instead}"
+            ))),
+            // No node, or one on the machine.
+            _ => Ok(()),
         }
     }
 
@@ -469,6 +517,10 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
 
 /// `view`: the PNG of a Canvas, written, and what it shows.
 fn view(client: &Client, arguments: &Arguments) -> Result<Output, Failure> {
+    let on_stdout = arguments.out.as_deref() == Some("-");
+    if !on_stdout {
+        client.on_this_machine("`pdo ext canvas view --out - > <file.png>`")?;
+    }
     let found = match arguments.positionals.as_slice() {
         [reference] => client.find(reference, false)?,
         // From a node: its own Canvas.
@@ -512,7 +564,9 @@ fn view(client: &Client, arguments: &Arguments) -> Result<Output, Failure> {
         Some(out) => client.path(out),
         None => client.views.join(name),
     };
-    write_file(&file, &raw.bytes)?;
+    if !on_stdout {
+        write_file(&file, &raw.bytes)?;
+    }
     let bounds = rect(&raw.header(view_headers::BOUNDS));
     let area = rect(&raw.header(view_headers::AREA));
     let scale: f64 = raw.header(view_headers::SCALE).parse().unwrap_or(1.0);
@@ -530,9 +584,12 @@ fn view(client: &Client, arguments: &Arguments) -> Result<Output, Failure> {
         [width, height] => (*width, *height),
         _ => (0, 0),
     };
+    let written = match on_stdout {
+        true => "on the standard output".to_string(),
+        false => file.display().to_string(),
+    };
     let mut out = format!(
-        "Image: {} ({width}x{height} px)\nCanvas \"{}\", bounds {} (x,y,w,h in canvas coordinates)\n",
-        file.display(),
+        "Image: {written} ({width}x{height} px)\nCanvas \"{}\", bounds {} (x,y,w,h in canvas coordinates)\n",
         text(&found, "name"),
         rect_text(&bounds),
     );
@@ -550,9 +607,9 @@ fn view(client: &Client, arguments: &Arguments) -> Result<Output, Failure> {
         ));
     }
     Ok(Output {
-        bytes: None,
+        bytes: on_stdout.then_some(raw.bytes),
         json: json!({
-            "path": file.to_string_lossy(),
+            "path": (!on_stdout).then(|| file.to_string_lossy()),
             "canvas_id": id,
             "name": found["name"],
             "bounds": bounds,
@@ -578,6 +635,11 @@ fn export(client: &Client, arguments: &Arguments) -> Result<Output, Failure> {
         .format
         .as_deref()
         .ok_or_else(|| Failure::usage("export needs --format png, svg or excalidraw"))?;
+    if arguments.out.as_deref() != Some("-") {
+        client.on_this_machine(
+            "`pdo ext canvas export <canvas> --format <format> --out - > <file>`",
+        )?;
+    }
     let found = client.find(reference, false)?;
     let id = text(&found, "id");
     let raw = client.raw(
@@ -619,27 +681,73 @@ fn export(client: &Client, arguments: &Arguments) -> Result<Output, Failure> {
     })
 }
 
-/// A node's line: its name, kind, state and id.
+/// Where a node stands, in words: what it waits for when it does.
+fn standing(node: &Value) -> String {
+    let session = &node["session"];
+    let set_aside = &session["set_aside"];
+    if set_aside.is_object() {
+        return match set_aside["phase"].as_str() {
+            Some("waiting") => "set aside, waiting for a place to resume",
+            Some("resuming") => "resuming",
+            _ => "set aside",
+        }
+        .to_string();
+    }
+    if session["waiting"].is_object() {
+        return "waiting for a place".to_string();
+    }
+    text(node, "state").replace('_', " ")
+}
+
+/// A node's line: its name, state and id.
 fn node_line(node: &Value) -> String {
     format!(
-        "{}  {}  {}  {}",
+        "{}  {}  {}",
         text(node, "name"),
-        text(node, "kind"),
-        text(node, "state").replace('_', " "),
+        standing(node),
         text(node, "id")
     )
+}
+
+/// Where a node works, as a line; empty when nothing says more than « a
+/// folder ».
+fn place_line(node: &Value) -> String {
+    let place = &node["place"];
+    match place["kind"].as_str() {
+        Some("copy") => format!(
+            "Copy of: {}{}\n",
+            place["repository"]
+                .as_str()
+                .unwrap_or("the project's primary repository"),
+            place["branch"]
+                .as_str()
+                .map(|branch| format!(", from {branch}"))
+                .unwrap_or_default()
+        ),
+        Some("empty") => "Folder: an empty one of its own\n".to_string(),
+        _ => place["path"]
+            .as_str()
+            .map(|path| format!("Folder: {path}\n"))
+            .unwrap_or_default(),
+    }
 }
 
 /// What a node is now, in a sentence.
 fn node_text(verb: &str, node: &Value) -> String {
     let mut out = format!(
-        "{verb} {} \"{}\": {}\n",
-        text(node, "kind"),
+        "{verb} agent \"{}\": {}\n{}",
         text(node, "name"),
-        text(node, "state").replace('_', " ")
+        standing(node),
+        place_line(node)
     );
-    if let Some(cwd) = node["session"]["cwd"].as_str() {
-        out.push_str(&format!("Folder: {cwd}\n"));
+    for (said, value) in [
+        ("Why", &node["session"]["waiting"]["reason"]),
+        ("Remedy", &node["session"]["waiting"]["remedy"]),
+        ("Refused", &node["session"]["set_aside"]["refusal"]),
+    ] {
+        if let Some(value) = value.as_str() {
+            out.push_str(&format!("{said}: {value}\n"));
+        }
     }
     out.push_str(&format!("Node: {}\n", text(node, "id")));
     out
@@ -703,18 +811,15 @@ impl Client<'_> {
     }
 }
 
-impl Arguments {
-    /// The prompt given: as is, or the standard input for `-`.
-    fn prompt(&self, stdin: &[u8]) -> Option<String> {
-        self.prompt.as_ref().map(|p| {
-            if p == "-" {
-                String::from_utf8_lossy(stdin).into_owned()
-            } else {
-                p.clone()
-            }
-        })
-    }
+/// A text given: as is, or the standard input for `-`.
+fn given(text: &Option<String>, stdin: &[u8]) -> Option<String> {
+    text.as_ref().map(|text| match text.as_str() {
+        "-" => String::from_utf8_lossy(stdin).into_owned(),
+        _ => text.clone(),
+    })
+}
 
+impl Arguments {
     /// The form of a node the flags give: only what they say.
     fn node_form(&self, stdin: &[u8]) -> Value {
         let mut form = serde_json::Map::new();
@@ -722,6 +827,8 @@ impl Arguments {
             ("kind", &self.kind),
             ("name", &self.name),
             ("folder", &self.folder),
+            ("repository", &self.repository),
+            ("branch", &self.branch),
             ("harness", &self.harness),
             ("model", &self.model),
             ("effort", &self.effort),
@@ -730,7 +837,10 @@ impl Arguments {
                 form.insert(key.into(), json!(value));
             }
         }
-        if let Some(prompt) = self.prompt(stdin) {
+        if self.no_repository {
+            form.insert("no_repository".into(), json!(true));
+        }
+        if let Some(prompt) = given(&self.prompt, stdin) {
             form.insert("prompt".into(), json!(prompt));
         }
         Value::Object(form)
@@ -741,7 +851,7 @@ impl Arguments {
 fn node(client: &Client, arguments: &Arguments) -> Result<Output, Failure> {
     let Some((verb, rest)) = arguments.positionals.split_first() else {
         return Err(Failure::usage(
-            "expected node list|create|start|terminate|relaunch|configure; see `pdo ext canvas help`",
+            "expected node list|create|start|terminate|relaunch|resume|configure; see `pdo ext canvas help`",
         ));
     };
     let one = |names: &str| -> Result<&String, Failure> {
@@ -818,11 +928,16 @@ fn node(client: &Client, arguments: &Arguments) -> Result<Output, Failure> {
         "start" => gesture("/start", None, "Started"),
         "terminate" => gesture("/terminate", None, "Terminated"),
         "relaunch" => gesture("/relaunch", None, "Relaunched"),
+        "resume" => {
+            let answer = given(&arguments.answer, client.stdin);
+            gesture("/resume", Some(json!({ "answer": answer })), "Resumed")
+        }
         "configure" => {
             let mut form = arguments.node_form(client.stdin);
             if let Value::Object(map) = &mut form {
-                map.remove("kind");
-                map.remove("folder");
+                for fixed in ["kind", "folder", "repository", "branch", "no_repository"] {
+                    map.remove(fixed);
+                }
             }
             if form.as_object().is_some_and(|m| m.is_empty()) {
                 return Err(Failure::usage(
@@ -837,42 +952,101 @@ fn node(client: &Client, arguments: &Arguments) -> Result<Output, Failure> {
     }
 }
 
-/// `send`: an image of the caller's into the prompt of an agent node.
+/// The image `send` takes, and the name of its file: read from the standard
+/// input for `-`, else from a file of the daemon's machine.
+fn image_to_send(
+    client: &Client,
+    arguments: &Arguments,
+    image: &str,
+) -> Result<(Vec<u8>, String), Failure> {
+    let too_large = |what: &str| {
+        Failure::usage(format!(
+            "{what} is larger than {} MB",
+            SEND_MAX / 1024 / 1024
+        ))
+    };
+    if image == "-" {
+        if client.stdin.is_empty() {
+            return Err(Failure::usage("the standard input holds no image"));
+        }
+        if client.stdin.len() > SEND_MAX {
+            return Err(too_large("the standard input"));
+        }
+        return Ok((
+            client.stdin.to_vec(),
+            arguments.name.clone().unwrap_or_default(),
+        ));
+    }
+    client.on_this_machine("`pdo ext canvas send <node> - < <image>`")?;
+    let file = client.path(image);
+    let unreadable =
+        |e: std::io::Error| Failure::usage(format!("cannot read {}: {e}", file.display()));
+    if std::fs::metadata(&file).map_err(unreadable)?.len() > SEND_MAX as u64 {
+        return Err(too_large(&file.display().to_string()));
+    }
+    let bytes = std::fs::read(&file).map_err(unreadable)?;
+    let name = arguments.name.clone().unwrap_or_else(|| {
+        file.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    });
+    Ok((bytes, name))
+}
+
+/// `send`: an image of the caller's into the prompt of a node.
 fn send(client: &Client, arguments: &Arguments) -> Result<Output, Failure> {
     let [reference, image] = arguments.exactly("<node> <image>", 2)? else {
         unreachable!()
     };
     let found = client.find_node(reference, arguments.canvas.as_deref())?;
-    let file = client.path(image);
-    let unreadable =
-        |e: std::io::Error| Failure::usage(format!("cannot read {}: {e}", file.display()));
-    if std::fs::metadata(&file).map_err(unreadable)?.len() > SEND_MAX as u64 {
-        return Err(Failure::usage(format!(
-            "{} is larger than {} MB",
-            file.display(),
-            SEND_MAX / 1024 / 1024
-        )));
-    }
-    let bytes = std::fs::read(&file).map_err(unreadable)?;
-    let name = file
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let (bytes, name) = image_to_send(client, arguments, image)?;
     let raw = client.request(
         Method::POST,
         &format!("/nodes/{}/send?name={}", text(&found, "id"), encode(&name)),
         Some(("application/octet-stream", bytes)),
     )?;
     let sent: Value = serde_json::from_slice(&raw.bytes).unwrap_or(Value::Null);
+    let dropped = sent["path"]
+        .as_str()
+        .or_else(|| sent["file"].as_str())
+        .unwrap_or_default();
     Ok(Output {
         bytes: None,
         text: format!(
-            "Dropped {} into the prompt of \"{}\", not submitted\nNode: {}\n",
-            text(&sent, "path"),
+            "Dropped {dropped} into the prompt of \"{}\", not submitted\nNode: {}\n",
             text(&sent["node"], "name"),
             text(&sent["node"], "id"),
         ),
         json: sent,
+    })
+}
+
+/// `image`: an image sent to a node, the caller's by default, on the standard
+/// output.
+fn image(client: &Client, arguments: &Arguments) -> Result<Output, Failure> {
+    let [file] = arguments.exactly("<file>", 1)? else {
+        unreachable!()
+    };
+    let node = match &arguments.node {
+        Some(reference) => client.find_node(reference, arguments.canvas.as_deref())?,
+        None => client
+            .call(Method::GET, "/caller/node", None)
+            .map_err(|f| Failure {
+                message: "this call does not come from a canvas node: name the one the image was \
+                          sent to, `pdo ext canvas image <file> --node <node>`"
+                    .to_string(),
+                ..f
+            })?,
+    };
+    let raw = client.raw(
+        Method::GET,
+        &format!("/nodes/{}/images/{}", text(&node, "id"), encode(file)),
+        None,
+    )?;
+    Ok(Output {
+        bytes: Some(raw.bytes),
+        json: Value::Null,
+        text: String::new(),
     })
 }
 
@@ -1045,6 +1219,7 @@ fn run(client: &Client, args: &[String]) -> Result<Output, Failure> {
         "view" => view(client, &arguments),
         "node" => node(client, &arguments),
         "send" => send(client, &arguments),
+        "image" => image(client, &arguments),
         "export" => export(client, &arguments),
         other => Err(Failure::usage(format!(
             "unknown command `{other}`; see `pdo ext canvas help`"
@@ -1078,8 +1253,18 @@ pub fn execute(router: Router, invocation: &CliInvocation, views: &Path) -> CliO
     };
     match run(&client, &invocation.args) {
         Ok(Output {
-            bytes: Some(bytes), ..
-        }) => CliOutput::success(bytes),
+            bytes: Some(bytes),
+            json: said,
+            text,
+        }) => {
+            let mut output = CliOutput::success(bytes);
+            output.stderr = match json && !said.is_null() {
+                true => format!("{said}\n"),
+                false => text,
+            }
+            .into_bytes();
+            output
+        }
         Ok(output) if json => CliOutput::success(format!(
             "{}\n",
             serde_json::to_string_pretty(&output.json).unwrap_or_default()

@@ -11,7 +11,7 @@ index PDO reads to list the extensions, their versions and the files to download
 
 | Extension | What it does | Published |
 | --- | --- | --- |
-| [Canvas](extensions/canvas/README.md) | Infinite Excalidraw canvases, listed by Project, with live collaboration and agent or terminal nodes. | yes |
+| [Canvas](extensions/canvas/README.md) | Infinite Excalidraw canvases, listed by Project, with live collaboration and agent nodes. | yes |
 | [Mosaic](extensions/mosaic/README.md) | Up to four live terminals side by side, from any Run: node sessions and Managers. | yes |
 | [Room](extensions/room/README.md) | A Claude Code session to talk with aloud from the browser, by Project, its terminal at hand and what it shows on a shared screen. | not yet: from a build |
 | [Example](extensions/example/README.md) | A minimal extension to start from: one hook, one route, one screen. | never: a starting point |
@@ -97,7 +97,7 @@ For each tag, the `release` workflow:
 | `description` | One sentence, shown in the Marketplace. |
 | `bin`, `ui` | The executable's name and the screen's entry in `ui/dist/`. |
 | `readme` | The extension's README, relative to its folder. The index gives its address at the tag, so its images show in the Marketplace. |
-| `contract` | The Version de contrat of the kit it is built with (`1.7`); a test checks it. |
+| `contract` | The Version de contrat of the kit it is built with (`1.17`); a test checks it. |
 | `hooks` | The hooks of the `Extension` trait it overrides; PDO calls no other. A test checks them against `#[extension]`. |
 | `adds` | What it adds by name: `screens`, `settings_pages`, `commands`, `web_addresses`, `skills`. PDO writes the powers it shows before an install from `hooks` and `adds`. |
 | `publish` | `false` for an extension that is never published (the example). Absent: published by its tags. |

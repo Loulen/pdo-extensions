@@ -24,7 +24,7 @@ use crate::application::{App, CanvasError, ExportFormat, ListFilter, NewNode, No
 use crate::domain::image::{Rect, SVG_MAX};
 use crate::domain::scene::FILE_MAX;
 use crate::domain::send::SEND_MAX;
-use crate::domain::{NodeConfig, NodeKind};
+use crate::domain::{CopyChoice, NodeConfig, NodeKind};
 
 use super::{live, ui};
 
@@ -73,6 +73,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/v1/nodes/{id}/start", post(start_node))
         .route("/v1/nodes/{id}/terminate", post(terminate_node))
         .route("/v1/nodes/{id}/relaunch", post(relaunch_node))
+        .route("/v1/nodes/{id}/resume", post(resume_node))
         .route("/v1/nodes/{id}/copy", post(copy_node))
         .route("/v1/caller/node", get(caller_node))
         .route(COUNTER_PATH, get(counter))
@@ -81,6 +82,7 @@ pub fn router(app: Arc<App>) -> Router {
             "/v1/nodes/{id}/send",
             post(send).layer(DefaultBodyLimit::max(SEND_MAX + 1024)),
         )
+        .route("/v1/nodes/{id}/images/{file}", get(sent_image))
         .route("/v1/canvases/{id}/view", get(view))
         .route("/v1/canvases/{id}/export", get(export))
         .with_state(app)
@@ -120,7 +122,6 @@ impl IntoResponse for ApiError {
             CanvasError::Invalid(_) => (StatusCode::BAD_REQUEST, "invalid"),
             CanvasError::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
             CanvasError::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
-            CanvasError::Cap(_) => (StatusCode::CONFLICT, "session_cap"),
             CanvasError::Unavailable(_) => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
             CanvasError::Storage(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
         };
@@ -243,7 +244,7 @@ async fn restore(State(app): State<Arc<App>>, caller: Caller, Path(id): Path<Str
 }
 
 async fn purge(State(app): State<Arc<App>>, caller: Caller, Path(id): Path<String>) -> Answer {
-    app.purge(&actor(caller), &id)?;
+    app.purge(&actor(caller), &id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -273,7 +274,8 @@ async fn nodes(State(app): State<Arc<App>>, caller: Caller, Path(id): Path<Strin
 }
 
 /// What a node's form sends: each field absent keeps what is there (a new
-/// node: its default); `folder: null` is the default folder.
+/// node: its default); `folder: null` is the default folder, `repository: null`
+/// the Projet's primary one, `branch: null` the repository's default one.
 #[derive(Deserialize, Default)]
 struct NodeForm {
     #[serde(default)]
@@ -282,6 +284,12 @@ struct NodeForm {
     name: Option<String>,
     #[serde(default, deserialize_with = "present")]
     folder: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    repository: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    branch: Option<Option<String>>,
+    #[serde(default)]
+    no_repository: Option<bool>,
     #[serde(default, deserialize_with = "present")]
     harness: Option<Option<String>>,
     #[serde(default, deserialize_with = "present")]
@@ -329,6 +337,9 @@ impl NodeForm {
         Ok(NodeChange {
             name: self.name,
             folder: self.folder,
+            repository: self.repository,
+            branch: self.branch,
+            no_repository: self.no_repository,
             config,
         })
     }
@@ -341,16 +352,19 @@ async fn create_node(
     body: Result<Json<NodeForm>, JsonRejection>,
 ) -> Answer {
     let Json(form) = body?;
-    let kind = form
-        .kind
+    form.kind
         .as_deref()
         .map(NodeKind::parse)
         .transpose()
         .map_err(CanvasError::from)?;
     let new = NewNode {
-        kind,
         name: form.name.clone(),
         folder: form.folder.clone().flatten(),
+        copy: CopyChoice {
+            repository: form.repository.clone().flatten(),
+            branch: form.branch.clone().flatten(),
+            no_repository: form.no_repository.unwrap_or_default(),
+        },
         config: form.config(NodeConfig::default()),
     };
     let node = app.create_node(&actor(caller), &id, new)?;
@@ -408,6 +422,32 @@ async fn relaunch_node(
     ok(app.relaunch_node(&actor(caller), &id).await?)
 }
 
+/// What a node set aside is resumed with.
+#[derive(Deserialize, Default)]
+struct Resume {
+    /// What its agent reads first; absent: nothing.
+    #[serde(default)]
+    answer: Option<String>,
+}
+
+/// Its body, the answer, is optional.
+async fn resume_node(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Answer {
+    let resume: Resume = if body.iter().all(u8::is_ascii_whitespace) {
+        Resume::default()
+    } else {
+        pdo_extension_kit::serde_json::from_slice(&body)
+            .map_err(|e| CanvasError::Invalid(format!("the answer to the node: {e}")))?
+    };
+    ok(app
+        .resume_node(&actor(caller), &id, resume.answer.as_deref())
+        .await?)
+}
+
 /// Where a copy of a node goes: a Canvas.
 #[derive(Deserialize)]
 struct NodeCopy {
@@ -458,6 +498,29 @@ async fn send(
     ok(app
         .send_to_node(&actor(caller), &id, query.name.as_deref(), &body)
         .await?)
+}
+
+/// An image sent to a node, as its agent reads it, wherever it works.
+async fn sent_image(
+    State(app): State<Arc<App>>,
+    caller: Caller,
+    Path((id, file)): Path<(String, String)>,
+) -> Answer {
+    let bytes = app.sent_image(&actor(caller), &id, &file)?;
+    let mime_type = match crate::domain::send::image_extension(&bytes) {
+        Ok("jpg") => "image/jpeg".to_string(),
+        Ok(extension) => format!("image/{extension}"),
+        Err(_) => "application/octet-stream".to_string(),
+    };
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime_type),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 #[derive(Deserialize, Default)]

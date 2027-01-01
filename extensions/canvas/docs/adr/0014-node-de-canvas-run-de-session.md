@@ -1,6 +1,6 @@
 # Canvas : une Node de canvas est un Run de session, et le Terminal disparaît
 
-> Statut : draft (grilling du 2026-12-30, CORE-702). Remplace ADR-0010 sur la nature de la node. S'appuie
+> Statut : accepted (2026-12-30). Remplace ADR-0010 sur la nature de la node. S'appuie
 > sur l'ADR draft-une-session-hors-pipeline-est-un-run du core.
 
 ADR-0010 plaçait une Node de canvas hors de tout Run : le Run exigeait un dépôt, un start et un end, et

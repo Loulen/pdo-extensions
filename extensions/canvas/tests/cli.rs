@@ -430,7 +430,7 @@ async fn the_nodes_of_a_canvas_are_posed_started_and_ended_from_the_cli() {
         format!("Started agent \"Infra\": running\nFolder: /code/app\nNode: {id}\n")
     );
     let list = cli.run(&["node", "list", "Cockpit"]).await.ok().stdout;
-    assert_eq!(list, format!("Infra  agent  running  {id}\n"));
+    assert_eq!(list, format!("Infra  running  {id}\n"));
 
     // The prompt from the standard input; applied at the next relaunch.
     let invocation = CliInvocation::new(
@@ -466,38 +466,28 @@ async fn the_nodes_of_a_canvas_are_posed_started_and_ended_from_the_cli() {
         "{relaunched}"
     );
 
-    // A Terminal started at once; a Developer may not.
-    let shell = cli
-        .run(&[
-            "node", "create", "Cockpit", "--kind", "terminal", "--start", "--json",
-        ])
+    // One started at once; a folder of one's choice is refused to a Developer.
+    let second = cli
+        .run(&["node", "create", "Cockpit", "--start", "--json"])
         .await
         .ok()
         .json();
-    assert_eq!(shell["name"], "Terminal 1");
-    assert_eq!(shell["state"], "running");
+    assert_eq!(second["name"], "Agent 1");
+    assert_eq!(second["state"], "running");
     let dev = user("dana");
     cli.host.member(&dev, "prj-1", Role::Developer);
-    let refused = cli
-        .run_as(
-            dev.clone(),
-            &["node", "create", "Cockpit", "--kind", "terminal"],
-        )
-        .await;
-    assert_eq!(refused.code, 3, "{}", refused.stderr);
     let refused = cli
         .run_as(dev, &["node", "create", "Cockpit", "--folder", "/etc"])
         .await;
     assert_eq!(refused.code, 3, "{}", refused.stderr);
-
-    // A full Cap: refused at once, said so.
-    cli.host.cap(2);
-    let full = cli.run(&["node", "create", "Cockpit", "--start"]).await;
-    assert_eq!(full.code, 4, "{}", full.stderr);
+    let gone = cli
+        .run(&["node", "create", "Cockpit", "--kind", "terminal"])
+        .await;
+    assert_eq!(gone.code, 2, "{}", gone.stderr);
     assert!(
-        full.stderr.contains("session cap reached (2/2"),
+        gone.stderr.contains("no longer opens a terminal"),
         "{}",
-        full.stderr
+        gone.stderr
     );
 
     let usage = cli.run(&["node", "start"]).await;
@@ -513,7 +503,7 @@ async fn the_nodes_of_a_canvas_are_posed_started_and_ended_from_the_cli() {
         moved.starts_with("Moved \"Cockpit\" to the trash"),
         "{deleted}"
     );
-    assert_eq!(ended, "Terminated its active nodes: Infra, Terminal 1\n");
+    assert_eq!(ended, "Terminated its active nodes: Infra, Agent 1\n");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -624,4 +614,170 @@ async fn send_drops_an_image_into_the_prompt_of_an_agent() {
     assert_eq!(cli.run(&["send", "Infra"]).await.code, 2);
     assert_eq!(cli.run(&["send", "Nobody", "x.png"]).await.code, 4);
     assert_eq!(cli.host.typed(&id).len(), 2);
+}
+
+/// The agent of the session of `node`, as the core names it.
+fn agent_of(node: &Value) -> Actor {
+    Actor::Agent {
+        run_id: node["session"]["run_id"].as_str().unwrap().into(),
+        node_id: "__session__".into(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn away_from_the_machine_an_agent_reads_and_sends_through_the_standard_streams() {
+    let folder = tempfile::tempdir().unwrap();
+    let cli = Cli::new(folder.path());
+    cli.host.refuse_paths(true);
+    cli.host.repository("prj-1", "/code/app");
+    let canvas = cli.api.canvas("Cockpit", Some("prj-1")).await;
+    common::draw(&cli.api, &canvas).await;
+    let node = cli
+        .run(&["node", "create", "Cockpit", "--start", "--json"])
+        .await
+        .ok()
+        .json();
+    let agent = agent_of(&node);
+
+    // The canvas seen: the PNG on the standard output, its bounds beside it.
+    let seen = cli
+        .run_as(agent.clone(), &["view", "--out", "-"])
+        .await
+        .ok();
+    assert!(seen.bytes.starts_with(b"\x89PNG"), "{:?}", seen.stdout);
+    assert!(
+        seen.stderr.contains("bounds -100,50,420,180"),
+        "{}",
+        seen.stderr
+    );
+    let zone = cli
+        .run_as(
+            agent.clone(),
+            &["view", "--zone", "-90,60,50,50", "--out", "-"],
+        )
+        .await
+        .ok();
+    assert!(zone.bytes.starts_with(b"\x89PNG"));
+    assert!(zone.stderr.contains("enlarged"), "{}", zone.stderr);
+
+    // Exported the same way.
+    let svg = cli
+        .run_as(
+            agent.clone(),
+            &["export", "Cockpit", "--format", "svg", "--out", "-"],
+        )
+        .await
+        .ok();
+    assert!(svg.stdout.contains("<svg"));
+
+    // An image sent to it, read by the command laid in its prompt; then one it
+    // sends, on the standard input.
+    let id = node["id"].as_str().unwrap();
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR-sketch".to_vec();
+    let mut send = CliInvocation::new(
+        ["send", id, "-", "--name", "sketch.png", "--json"]
+            .iter()
+            .map(|a| a.to_string())
+            .collect(),
+        "",
+        agent.clone(),
+    );
+    send.stdin = png.clone();
+    let sent = cli.invoke(send).await.ok().json();
+    let file = sent["file"].as_str().unwrap();
+    assert!(file.starts_with("sketch-"), "{file}");
+    assert_eq!(
+        cli.host.typed(id)[0].1,
+        format!("[image: `pdo ext canvas image {file} > /tmp/{file}`] ")
+    );
+    let read = cli.run_as(agent.clone(), &["image", file]).await.ok();
+    assert_eq!(read.bytes, png);
+    let named = cli.run(&["image", file, "--node", id]).await.ok();
+    assert_eq!(named.bytes, png);
+    let whose = cli.run(&["image", file]).await;
+    assert_eq!(whose.code, 4);
+    assert!(whose.stderr.contains("--node <node>"), "{}", whose.stderr);
+
+    // A path would be one of PDO's machine: refused, saying what to run.
+    for (args, instead) in [
+        (vec!["view"], "view --out - > <file.png>"),
+        (vec!["view", "--out", "shot.png"], "view --out - >"),
+        (
+            vec!["export", "Cockpit", "--format", "png"],
+            "--out - > <file>",
+        ),
+        (vec!["send", id, "shot.png"], "send <node> - < <image>"),
+    ] {
+        let refused = cli.run_as(agent.clone(), &args).await;
+        assert_eq!(refused.code, 2, "{args:?}");
+        assert!(refused.stderr.contains(instead), "{}", refused.stderr);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_in_a_copy_waits_and_is_resumed_from_the_cli() {
+    let folder = tempfile::tempdir().unwrap();
+    let cli = Cli::new(folder.path());
+    cli.host.refuse_paths(true);
+    cli.host.repository("prj-1", "/code/app");
+    cli.api.canvas("Cockpit", Some("prj-1")).await;
+    cli.host.cap(1);
+
+    let text = cli
+        .run(&[
+            "node",
+            "create",
+            "Cockpit",
+            "--repository",
+            "/code/app",
+            "--branch",
+            "release",
+            "--start",
+        ])
+        .await
+        .ok()
+        .stdout;
+    assert!(
+        text.starts_with("Started agent \"Agent 1\": running\nCopy of: /code/app, from release\n"),
+        "{text}"
+    );
+    let waiting = cli
+        .run(&["node", "create", "Cockpit", "--no-repository", "--start"])
+        .await
+        .ok()
+        .stdout;
+    assert!(
+        waiting.starts_with(
+            "Started agent \"Agent 2\": waiting for a place\nFolder: an empty one of its own\n\
+             Why: Every Runner that can carry it is full\nRemedy: Add a Runner\n"
+        ),
+        "{waiting}"
+    );
+
+    let list = cli
+        .run(&["node", "list", "Cockpit", "--json"])
+        .await
+        .ok()
+        .json();
+    let first = list[0]["id"].as_str().unwrap().to_string();
+    let not_aside = cli.run(&["node", "resume", "Agent 1"]).await;
+    assert_eq!(not_aside.code, 4, "{}", not_aside.stderr);
+    cli.host.cap(9);
+    cli.host.set_aside(&first, "Which branch?");
+    let listed = cli.run(&["node", "list", "Cockpit"]).await.ok().stdout;
+    assert!(
+        listed.starts_with(&format!("Agent 1  set aside  {first}\n")),
+        "{listed}"
+    );
+    let resumed = cli
+        .run(&["node", "resume", "Agent 1", "--answer", "main"])
+        .await
+        .ok()
+        .stdout;
+    assert!(
+        resumed.starts_with("Resumed agent \"Agent 1\": running"),
+        "{resumed}"
+    );
+    let answers: Vec<_> = cli.host.resumed(&first).into_iter().map(|r| r.1).collect();
+    assert_eq!(answers, [Some("main".to_string())]);
 }

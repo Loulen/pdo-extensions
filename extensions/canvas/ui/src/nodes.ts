@@ -1,8 +1,10 @@
 // The Nodes de canvas outside React and Excalidraw, pure (CAN-5, design of
-// CAN-1, decisions 1 to 5): the link of their Element, their size when posed,
-// how their state reads, what their form sends, how a refusal of the Cap is
-// said. How a node shows on the image of the scene: `sceneNodes.ts`.
-import type { CanvasNode, HarnessCatalog, NodeConfig, NodeForm, NodeKind, NodeState, Project } from "./api";
+// CAN-1, decisions 1 to 5; ACD-723): the link of their Element, their size
+// when posed, what their form shows and sends. Where a node works:
+// `place.ts`; how its state reads: `standing.ts`; how it shows on the image of
+// the scene: `sceneNodes.ts`.
+import type { CanvasNode, CopyChoice, HarnessCatalog, NodeForm, NodeState, Project } from "./api";
+import type { PlaceForm } from "./place";
 
 /** The scheme of the link of a node's Element (the daemon's `domain/node.rs`). */
 export const NODE_LINK = "pdo-canvas-node:";
@@ -81,10 +83,7 @@ export function centeredScroll(
 }
 
 /** The size a node takes when posed by a click without a drag, in canvas units. */
-export const NODE_SIZE: Record<NodeKind, { width: number; height: number }> = {
-  agent: { width: 600, height: 400 },
-  terminal: { width: 560, height: 340 },
-};
+export const NODE_SIZE = { width: 600, height: 400 };
 
 /** The smallest a node is posed, in canvas units: its header and a few lines. */
 export const NODE_MIN_SIZE = { width: 240, height: 160 };
@@ -98,28 +97,18 @@ const CLICK_DRAG = 8;
  * then grows from the corner pressed). A click poses NODE_SIZE.
  */
 export function posedRect(
-  kind: NodeKind,
   from: { x: number; y: number },
   to: { x: number; y: number },
 ): { x: number; y: number; width: number; height: number } {
   const dx = to.x - from.x;
   const dy = to.y - from.y;
-  if (Math.abs(dx) < CLICK_DRAG && Math.abs(dy) < CLICK_DRAG) return { x: from.x, y: from.y, ...NODE_SIZE[kind] };
+  if (Math.abs(dx) < CLICK_DRAG && Math.abs(dy) < CLICK_DRAG) return { x: from.x, y: from.y, ...NODE_SIZE };
   const width = Math.max(Math.abs(dx), NODE_MIN_SIZE.width);
   const height = Math.max(Math.abs(dy), NODE_MIN_SIZE.height);
   return { x: dx < 0 ? from.x - width : from.x, y: dy < 0 ? from.y - height : from.y, width, height };
 }
 
-/** How a state reads in a node's header, and its tone. */
-export const STATE_LABEL: Record<NodeState, string> = {
-  not_started: "Not started",
-  starting: "Starting",
-  running: "Running",
-  awaiting_user: "Awaiting you",
-  ended: "Ended",
-};
-
-/** Whether a node of this state holds a session (and a slot of the Cap). */
+/** Whether a node of this state holds a session. */
 export function isActive(state: NodeState): boolean {
   return state === "starting" || state === "running" || state === "awaiting_user";
 }
@@ -132,7 +121,6 @@ export const HARNESS_FLOOR = "claude";
  * (no default harness: the core's floor; no default model: the account's, unnamed).
  */
 export function harnessLine(node: CanvasNode, catalog: HarnessCatalog | null): string | null {
-  if (node.kind !== "agent") return "shell";
   const harness = node.config.harness ?? (catalog ? (catalog.defaultHarness ?? HARNESS_FLOOR) : null);
   const model = node.config.model ?? (harness ? catalog?.defaultModels[harness] : undefined) ?? null;
   return [harness, model].filter((x): x is string => !!x).join(" · ") || null;
@@ -144,7 +132,7 @@ export function defaultFolderOf(project: Project | null | undefined): string {
 }
 
 /** What a node's form holds. */
-export interface FormValues {
+export interface FormValues extends CopyChoice {
   name: string;
   /** The folder typed; `""`: the default one. */
   folder: string;
@@ -158,6 +146,9 @@ export function formValues(node: CanvasNode): FormValues {
   return {
     name: node.name,
     folder: node.folder ?? "",
+    repository: node.repository,
+    branch: node.branch,
+    no_repository: node.no_repository,
     harness: node.config.harness,
     model: node.config.model,
     effort: node.config.effort,
@@ -166,37 +157,24 @@ export function formValues(node: CanvasNode): FormValues {
 }
 
 /**
- * What Start sends of a form: its name, its folder (`null`, the default: the
- * one shown when nothing was typed), and for an Agent its configuration.
+ * What Start sends of a form: its name, its configuration, and of where it
+ * works what the form showed (`place`): a folder (`null`, the default: the one
+ * shown when nothing was typed), or the copy of a repository. An empty folder
+ * is the daemon's to give: no repository stays named.
  */
-export function formToSend(kind: NodeKind, values: FormValues): NodeForm {
-  const form: NodeForm = {
-    name: values.name.trim(),
-    folder: values.folder.trim() || null,
+export function formToSend(values: FormValues, place: PlaceForm["kind"]): NodeForm {
+  const { repository, branch, no_repository } = values;
+  const where: Record<PlaceForm["kind"], NodeForm> = {
+    folder: { folder: values.folder.trim() || null },
+    copy: no_repository ? { repository: null, branch: null, no_repository } : { repository, branch, no_repository },
+    empty: { repository: null, branch: null, no_repository },
   };
-  if (kind === "agent") {
-    const config: NodeConfig = {
-      harness: values.harness || null,
-      model: values.model || null,
-      effort: values.effort || null,
-      prompt: values.prompt.trim() ? values.prompt : null,
-    };
-    Object.assign(form, config);
-  }
-  return form;
+  return {
+    name: values.name.trim(),
+    ...where[place],
+    harness: values.harness || null,
+    model: values.model || null,
+    effort: values.effort || null,
+    prompt: values.prompt.trim() ? values.prompt : null,
+  };
 }
-
-/**
- * A refusal as the node's frame says it: a full Cap in the words of the design
- * (« Session cap reached (20 / 20). Terminate a session, or raise the cap in
- * Settings. »), anything else as the daemon said it.
- */
-export function refusalText(error: { slug?: string; message: string }): string {
-  if (error.slug === "session_cap" || /session cap reached/i.test(error.message)) {
-    const counts = /\((\d+)\s*\/\s*(\d+)/.exec(error.message);
-    const gauge = counts ? ` (${counts[1]} / ${counts[2]})` : "";
-    return `Session cap reached${gauge}. Terminate a session, or raise the cap in Settings.`;
-  }
-  return error.message;
-}
-

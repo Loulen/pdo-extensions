@@ -74,7 +74,7 @@ export function isSendShortcut(e: { key: string; ctrlKey: boolean; metaKey: bool
   return e.key === "Enter" && e.shiftKey && (e.ctrlKey || e.metaKey) && !e.altKey;
 }
 
-/** What the toast says once the path waits in the node's prompt. */
+/** What the toast says once the image waits in the node's prompt. */
 export function sentText(name: string): string {
   return `Image dropped into ${name}'s prompt, not submitted.`;
 }
@@ -82,7 +82,7 @@ export function sentText(name: string): string {
 /** What the picker's header says of a selection. */
 export function selectionText(count: number): string {
   const what = count === 1 ? "1 selected element" : `${count} selected elements`;
-  return `A PNG of ${what}. Its path lands in the agent's prompt; you finish the instruction and press Enter.`;
+  return `A PNG of ${what}. It lands in the agent's prompt; you finish the instruction and press Enter.`;
 }
 
 /** The node « Go to node » asked for, until the board of its Canvas takes it. */

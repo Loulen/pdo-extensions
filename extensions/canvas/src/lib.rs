@@ -1,5 +1,5 @@
 //! `canvas`, the « Canvas » extension: infinite Excalidraw canvases, listed by
-//! Projet of the core, each in at most one (ADR-0010 and ADR-0011, docs/adr/).
+//! Projet of the core, each in at most one (ADR-0011 and ADR-0014, docs/adr/).
 //!
 //! Hexagonal module layout, like the core (as in the PDO core):
 //!
@@ -77,6 +77,35 @@ fn unavailable() -> pdo_extension_kit::axum::response::Response {
     (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response()
 }
 
+/// How many times the sessions of before the update are asked to end, and the
+/// time between two tries: the daemon may not hold its sessions yet.
+const RETIRE_TRIES: usize = 5;
+const RETIRE_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Settles the sessions opened before the nodes were Runs
+/// ([`App::retire_old_sessions`]), in the background: the daemon does not wait
+/// for it. What is refused is logged, and tried again at the next start.
+fn retire_old_sessions(app: Arc<App>) {
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    runtime.spawn(async move {
+        let mut refusals = Vec::new();
+        for attempt in 0..RETIRE_TRIES {
+            if attempt > 0 {
+                tokio::time::sleep(RETIRE_EVERY).await;
+            }
+            refusals = app.retire_old_sessions().await;
+            if refusals.is_empty() {
+                return;
+            }
+        }
+        for refusal in refusals {
+            eprintln!("canvas: a session of before the update is not settled: {refusal}");
+        }
+    });
+}
+
 /// The « Canvas » extension.
 #[derive(Default)]
 pub struct Canvas {
@@ -100,7 +129,7 @@ impl Canvas {
 impl Extension for Canvas {
     /// The Manifest declares the Ressources of `canvas` to the core's
     /// catalogue: a Canvas, and what its nodes reach of the daemon's machine
-    /// (`canvas/machine`: a Terminal, a folder of one's choice). An extension
+    /// (`canvas/machine`: a folder of one's choice). An extension
     /// of rights sets rights on them without knowing `canvas`.
     fn manifest(&self) -> Manifest {
         Manifest::new(ID, NAME, env!("CARGO_PKG_VERSION"))
@@ -142,6 +171,7 @@ impl Extension for Canvas {
                     Arc::new(SendFolder::new(&context.data_dir)),
                 ));
                 let _ = self.router.set(http::router(app.clone()));
+                retire_old_sessions(app.clone());
                 let _ = self.app.set(app);
             }
             // Without a database, `canvas` answers 503 everywhere rather than

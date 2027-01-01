@@ -4,7 +4,7 @@
 // state, how long it has run since it was last launched (its journal says when).
 import { ConfirmDialog, useHostedSession } from "@pdo/extension-ui";
 import type { CanvasNode } from "./api";
-import { STATE_LABEL } from "./nodes";
+import { standingLabel } from "./standing";
 import { runningFor, type NodeElement } from "./nodeScene";
 
 /** « Terminate and delete this node? »: each node whose session would end. */
@@ -31,18 +31,11 @@ export function ConfirmDeleteNodes({
     >
       <NodeRows nodes={listed} />
       <p className="mt-3 text-sm text-text-2">
-        {one ? "Its session ends now." : "Their sessions end now."} Ctrl+Z puts {one ? "the node" : "them"} back, ended;
-        {relaunching(listed)}
+        {one ? "Its session ends now and its conversation is forgotten." : "Their sessions end now and their conversations are forgotten."}{" "}
+        Ctrl+Z puts {one ? "the node" : "them"} back, not started, with {one ? "its" : "their"} configuration and prompt.
       </p>
     </ConfirmDialog>
   );
-}
-
-/** What a relaunch gives back: an Agent its conversation, a Terminal a new shell. */
-function relaunching(nodes: CanvasNode[]): string {
-  const kinds = new Set(nodes.map((node) => node.kind));
-  if (kinds.size > 1) return " relaunching resumes an agent's conversation, a terminal's opens a new shell.";
-  return kinds.has("terminal") ? " relaunching opens a new shell." : " relaunching resumes the conversation.";
 }
 
 /** Nodes as a confirmation lists them: name, state, how long they have run. */
@@ -64,7 +57,7 @@ function NodeRow({ node }: { node: CanvasNode }) {
     >
       <span className="min-w-0 flex-1 truncate font-mono text-sm text-text">{node.name}</span>
       <span className="shrink-0 text-xs text-text-3">
-        {STATE_LABEL[node.state].toLowerCase()}
+        {standingLabel(node).toLowerCase()}
         {node.session && <RunningFor session={node.session} />}
       </span>
     </li>

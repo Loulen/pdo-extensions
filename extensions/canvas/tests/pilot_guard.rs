@@ -1,5 +1,5 @@
 //! The Garde de pilotage of the Nodes de canvas (ACD-592): a node that takes
-//! `canvas/machine` (a Terminal, a node in a folder of one's choice) opens its
+//! `canvas/machine` (a node in a folder of one's choice) opens its
 //! Session hébergée guarded by that named action, so the core lets only who
 //! may open it drive its terminal. Canvas's own gestures on such a node
 //! (terminate, end it with its Element or its Canvas, delete its Element,
@@ -74,42 +74,6 @@ async fn started(api: &Client, canvas: &str, body: Value) -> String {
 }
 
 #[tokio::test]
-async fn a_terminal_opens_guarded_by_open_terminal() {
-    let t = team().await;
-    let shell = started(&t.max, &t.canvas, json!({ "kind": "terminal" })).await;
-    let (_, open) = t.host.opened().pop().unwrap();
-    assert_eq!(open.pilot_guard, Some(guard("open_terminal")));
-    assert_eq!(
-        t.host.session(&shell).unwrap().pilot_guard,
-        Some(guard("open_terminal"))
-    );
-    // In a folder of one's choice too: one guard, open_terminal.
-    started(
-        &t.max,
-        &t.canvas,
-        json!({ "kind": "terminal", "folder": "/srv" }),
-    )
-    .await;
-    let (_, open) = t.host.opened().pop().unwrap();
-    assert_eq!(open.pilot_guard, Some(guard("open_terminal")));
-}
-
-#[tokio::test]
-async fn the_home_fallback_opens_guarded_too() {
-    let folder = tempfile::tempdir().unwrap();
-    let (api, host) = client(folder.path());
-    // No repository: the core refuses the Projet's folder, the node starts
-    // in the home.
-    let canvas = api.canvas("Bare", Some(PROJECT)).await;
-    started(&api, &canvas, json!({ "kind": "terminal" })).await;
-    let opened = host.opened();
-    assert_eq!(opened.len(), 2, "the repository, then the home");
-    for (_, open) in opened {
-        assert_eq!(open.pilot_guard, Some(guard("open_terminal")));
-    }
-}
-
-#[tokio::test]
 async fn a_chosen_folder_agent_opens_guarded_by_choose_folder() {
     let t = team().await;
     started(
@@ -141,14 +105,14 @@ async fn a_default_folder_agent_opens_without_guard() {
 async fn a_core_that_drops_the_guard_is_refused_and_the_session_ended() {
     let t = team().await;
     t.host.drop_pilot_guard(true);
-    let shell = pose(&t.max, &t.canvas, json!({ "kind": "terminal" })).await;
-    let (status, refused) = start(&t.max, &shell).await;
+    let guarded = pose(&t.max, &t.canvas, json!({ "folder": "/srv" })).await;
+    let (status, refused) = start(&t.max, &guarded).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
     assert!(
         refused["message"].as_str().unwrap().contains("update PDO"),
         "{refused}"
     );
-    let session = t.host.session(&shell).unwrap();
+    let session = t.host.session(&guarded).unwrap();
     assert_eq!(session.state, HostedState::Ended, "no live session left");
 
     // A default-folder Agent asks no guard: it opens on such a core.
@@ -158,22 +122,25 @@ async fn a_core_that_drops_the_guard_is_refused_and_the_session_ended() {
 }
 
 #[tokio::test]
-async fn a_developer_cannot_terminate_a_maintainers_terminal() {
+async fn a_developer_cannot_terminate_a_maintainers_node() {
     let t = team().await;
-    let shell = started(&t.max, &t.canvas, json!({ "kind": "terminal" })).await;
-    let uri = format!("/ext/canvas/v1/nodes/{shell}/terminate");
+    let guarded = started(&t.max, &t.canvas, json!({ "folder": "/srv" })).await;
+    let uri = format!("/ext/canvas/v1/nodes/{guarded}/terminate");
     let (status, refused) = t.dana.post(&uri, json!({})).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
     assert_eq!(refused["error"], "operation_refused");
-    assert_eq!(t.host.session(&shell).unwrap().state, HostedState::Running);
+    assert_eq!(
+        t.host.session(&guarded).unwrap().state,
+        HostedState::Running
+    );
     let (status, _) = t.max.post(&uri, json!({})).await;
     assert_eq!(status, StatusCode::OK);
 }
 
 #[tokio::test]
-async fn trashing_a_canvas_with_a_maintainers_terminal_is_refused_to_a_developer() {
+async fn trashing_a_canvas_with_a_maintainers_node_is_refused_to_a_developer() {
     let t = team().await;
-    let shell = started(&t.max, &t.canvas, json!({ "kind": "terminal" })).await;
+    let guarded = started(&t.max, &t.canvas, json!({ "folder": "/srv" })).await;
     // Dana's own Agent is not ended either: all or nothing.
     let agent = started(&t.dana, &t.canvas, json!({ "kind": "agent" })).await;
     let (status, refused) = t
@@ -184,7 +151,10 @@ async fn trashing_a_canvas_with_a_maintainers_terminal_is_refused_to_a_developer
         )
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
-    assert_eq!(t.host.session(&shell).unwrap().state, HostedState::Running);
+    assert_eq!(
+        t.host.session(&guarded).unwrap().state,
+        HostedState::Running
+    );
     assert_eq!(t.host.session(&agent).unwrap().state, HostedState::Running);
     let (_, canvas) = t
         .max
@@ -203,23 +173,23 @@ fn node_element(id: &str, node: &str, version: i64, deleted: bool) -> Value {
 #[tokio::test]
 async fn a_developer_cannot_delete_the_element_of_a_guarded_node() {
     let t = team().await;
-    let shell = started(&t.max, &t.canvas, json!({ "kind": "terminal" })).await;
+    let guarded = started(&t.max, &t.canvas, json!({ "folder": "/srv" })).await;
     // Not started yet, it is the Maintainer's all the same.
-    let idle = pose(&t.max, &t.canvas, json!({ "kind": "terminal" })).await;
+    let idle = pose(&t.max, &t.canvas, json!({ "folder": "/srv" })).await;
     let scene = format!("/ext/canvas/v1/canvases/{}/scene", t.canvas);
     let (status, _) = t
         .max
         .post(
             &scene,
             json!({ "elements": [
-                node_element("e1", &shell, 1, false),
+                node_element("e1", &guarded, 1, false),
                 node_element("e2", &idle, 1, false),
                 common::element("r1", "rectangle", 1, 1, "a2"),
             ] }),
         )
         .await;
     assert_eq!(status, StatusCode::OK);
-    for (element, node) in [("e1", &shell), ("e2", &idle)] {
+    for (element, node) in [("e1", &guarded), ("e2", &idle)] {
         let (status, refused) = t
             .dana
             .post(
@@ -236,7 +206,7 @@ async fn a_developer_cannot_delete_the_element_of_a_guarded_node() {
     // Nor by turning it into something else: the scene's copy says which node it shows.
     let mut rectangle = common::element("e1", "rectangle", 9, 1, "a0");
     rectangle["isDeleted"] = json!(true);
-    let mut relinked = node_element("e1", &shell, 9, false);
+    let mut relinked = node_element("e1", &guarded, 9, false);
     relinked["link"] = json!("");
     for forged in [rectangle, relinked] {
         let (status, refused) = t.dana.post(&scene, json!({ "elements": [forged] })).await;
@@ -247,42 +217,45 @@ async fn a_developer_cannot_delete_the_element_of_a_guarded_node() {
     let elements = kept["elements"].as_array().unwrap();
     assert_eq!(elements.len(), 3, "{kept}");
     assert!(elements.iter().all(|e| e["version"] == 1), "{kept}");
-    assert_eq!(t.host.session(&shell).unwrap().state, HostedState::Running);
+    assert_eq!(
+        t.host.session(&guarded).unwrap().state,
+        HostedState::Running
+    );
     // Max deletes them.
     let (status, saved) = t
         .max
         .post(
             &scene,
             json!({ "elements": [
-                node_element("e1", &shell, 2, true),
+                node_element("e1", &guarded, 2, true),
                 node_element("e2", &idle, 2, true),
             ] }),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{saved}");
-    assert_eq!(t.host.session(&shell).unwrap().state, HostedState::Ended);
+    assert!(t.host.session(&guarded).is_none(), "ended and forgotten");
 }
 
 #[tokio::test]
 async fn a_developer_cannot_put_an_element_of_a_guarded_node_on_the_scene() {
     let t = team().await;
-    let shell = started(&t.max, &t.canvas, json!({ "kind": "terminal" })).await;
+    let guarded = started(&t.max, &t.canvas, json!({ "folder": "/srv" })).await;
     let scene = format!("/ext/canvas/v1/canvases/{}/scene", t.canvas);
     let (status, _) = t
         .max
         .post(
             &scene,
             json!({ "elements": [
-                node_element("e1", &shell, 1, false),
+                node_element("e1", &guarded, 1, false),
                 common::element("r1", "rectangle", 1, 1, "a2"),
             ] }),
         )
         .await;
     assert_eq!(status, StatusCode::OK);
     // A second Element showing it, or a rectangle turned into one.
-    let mut turned = node_element("r1", &shell, 2, false);
+    let mut turned = node_element("r1", &guarded, 2, false);
     turned["index"] = json!("a2");
-    for added in [node_element("e2", &shell, 1, false), turned] {
+    for added in [node_element("e2", &guarded, 1, false), turned] {
         let (status, refused) = t.dana.post(&scene, json!({ "elements": [added] })).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
         assert_eq!(refused["error"], "operation_refused");
@@ -292,7 +265,7 @@ async fn a_developer_cannot_put_an_element_of_a_guarded_node_on_the_scene() {
     assert_eq!(elements.len(), 2, "{kept}");
     assert!(elements.iter().all(|e| e["version"] == 1), "{kept}");
     // Moving the Element it has, or sending back a copy the scene beats, stays allowed.
-    let mut moved = node_element("e1", &shell, 2, false);
+    let mut moved = node_element("e1", &guarded, 2, false);
     moved["x"] = json!(500);
     let (status, saved) = t.dana.post(&scene, json!({ "elements": [moved] })).await;
     assert_eq!(status, StatusCode::OK, "{saved}");
@@ -300,7 +273,7 @@ async fn a_developer_cannot_put_an_element_of_a_guarded_node_on_the_scene() {
         .dana
         .post(
             &scene,
-            json!({ "elements": [node_element("e1", &shell, 1, true)] }),
+            json!({ "elements": [node_element("e1", &guarded, 1, true)] }),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{saved}");
@@ -309,7 +282,7 @@ async fn a_developer_cannot_put_an_element_of_a_guarded_node_on_the_scene() {
         .max
         .post(
             &scene,
-            json!({ "elements": [node_element("e2", &shell, 1, false)] }),
+            json!({ "elements": [node_element("e2", &guarded, 1, false)] }),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{saved}");
@@ -318,7 +291,7 @@ async fn a_developer_cannot_put_an_element_of_a_guarded_node_on_the_scene() {
 #[tokio::test]
 async fn a_developers_save_putting_a_guarded_node_on_the_scene_keeps_nothing() {
     let t = team().await;
-    let shell = started(&t.max, &t.canvas, json!({ "kind": "terminal" })).await;
+    let guarded = started(&t.max, &t.canvas, json!({ "folder": "/srv" })).await;
     let scene = format!("/ext/canvas/v1/canvases/{}/scene", t.canvas);
     let (status, refused) = t
         .dana
@@ -326,7 +299,7 @@ async fn a_developers_save_putting_a_guarded_node_on_the_scene_keeps_nothing() {
             &scene,
             json!({ "elements": [
                 common::element("r1", "rectangle", 1, 1, "a1"),
-                node_element("e1", &shell, 1, false),
+                node_element("e1", &guarded, 1, false),
             ] }),
         )
         .await;
@@ -338,11 +311,11 @@ async fn a_developers_save_putting_a_guarded_node_on_the_scene_keeps_nothing() {
 #[tokio::test]
 async fn a_developer_never_brings_back_the_deleted_element_of_a_guarded_node() {
     let t = team().await;
-    let shell = started(&t.max, &t.canvas, json!({ "kind": "terminal" })).await;
+    let guarded = started(&t.max, &t.canvas, json!({ "folder": "/srv" })).await;
     let scene = format!("/ext/canvas/v1/canvases/{}/scene", t.canvas);
     for element in [
-        node_element("e1", &shell, 1, false),
-        node_element("e1", &shell, 2, true),
+        node_element("e1", &guarded, 1, false),
+        node_element("e1", &guarded, 2, true),
     ] {
         let (status, _) = t.max.post(&scene, json!({ "elements": [element] })).await;
         assert_eq!(status, StatusCode::OK);
@@ -352,7 +325,7 @@ async fn a_developer_never_brings_back_the_deleted_element_of_a_guarded_node() {
     // above her copy, and she takes that copy to converge (no browser stuck
     // on a refusal).
     for version in [3, 40] {
-        let mut moved = node_element("e1", &shell, version, false);
+        let mut moved = node_element("e1", &guarded, version, false);
         moved["x"] = json!(500);
         let rectangle = common::element("r1", "rectangle", version, 1, "a1");
         let (status, saved) = t
@@ -382,7 +355,7 @@ async fn a_developer_never_brings_back_the_deleted_element_of_a_guarded_node() {
         .dana
         .post(
             &scene,
-            json!({ "elements": [node_element("e1", &shell, 50, false), node_element("e1", &shell, 60, false)] }),
+            json!({ "elements": [node_element("e1", &guarded, 50, false), node_element("e1", &guarded, 60, false)] }),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{saved}");
@@ -394,8 +367,8 @@ async fn a_developer_never_brings_back_the_deleted_element_of_a_guarded_node() {
         .post(
             &scene,
             json!({ "elements": [
-                node_element("e1", &shell, 70, false),
-                node_element("e2", &shell, 1, false),
+                node_element("e1", &guarded, 70, false),
+                node_element("e2", &guarded, 1, false),
             ] }),
         )
         .await;
@@ -405,7 +378,7 @@ async fn a_developer_never_brings_back_the_deleted_element_of_a_guarded_node() {
         .max
         .post(
             &scene,
-            json!({ "elements": [node_element("e1", &shell, 80, false)] }),
+            json!({ "elements": [node_element("e1", &guarded, 80, false)] }),
         )
         .await;
     assert_eq!(
@@ -414,7 +387,7 @@ async fn a_developer_never_brings_back_the_deleted_element_of_a_guarded_node() {
         "{saved}"
     );
     // Bringing it back with another node is refused outright.
-    let other = pose(&t.max, &t.canvas, json!({ "kind": "terminal" })).await;
+    let other = pose(&t.max, &t.canvas, json!({ "folder": "/srv" })).await;
     let (status, _) = t
         .max
         .post(
@@ -427,7 +400,7 @@ async fn a_developer_never_brings_back_the_deleted_element_of_a_guarded_node() {
         .dana
         .post(
             &scene,
-            json!({ "elements": [node_element("e3", &shell, 2, false)] }),
+            json!({ "elements": [node_element("e3", &guarded, 2, false)] }),
         )
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
@@ -438,7 +411,7 @@ async fn a_developer_never_brings_back_the_deleted_element_of_a_guarded_node() {
         .max
         .post(
             &scene,
-            json!({ "elements": [node_element("e1", &shell, 90, true)] }),
+            json!({ "elements": [node_element("e1", &guarded, 90, true)] }),
         )
         .await;
     assert_eq!(status, StatusCode::OK);
@@ -448,7 +421,7 @@ async fn a_developer_never_brings_back_the_deleted_element_of_a_guarded_node() {
             .dana
             .post(
                 &scene,
-                json!({ "elements": [node_element("e1", &shell, sent, false)] }),
+                json!({ "elements": [node_element("e1", &guarded, sent, false)] }),
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{saved}");
@@ -469,7 +442,7 @@ async fn a_developer_never_brings_back_the_deleted_element_of_a_guarded_node() {
         .max
         .post(
             &scene,
-            json!({ "elements": [node_element("e1", &shell, i64::MAX, false)] }),
+            json!({ "elements": [node_element("e1", &guarded, i64::MAX, false)] }),
         )
         .await;
     assert_eq!(
@@ -482,7 +455,7 @@ async fn a_developer_never_brings_back_the_deleted_element_of_a_guarded_node() {
         .max
         .post(
             &scene,
-            json!({ "elements": [node_element("e1", &shell, i64::MAX, true)] }),
+            json!({ "elements": [node_element("e1", &guarded, i64::MAX, true)] }),
         )
         .await;
     assert_eq!(
@@ -553,20 +526,20 @@ async fn a_developer_cannot_configure_a_chosen_folder_agent() {
 #[tokio::test]
 async fn a_developer_cannot_rename_a_guarded_node() {
     let t = team().await;
-    let shell = pose(
+    let guarded = pose(
         &t.max,
         &t.canvas,
-        json!({ "kind": "terminal", "name": "Ops" }),
+        json!({ "folder": "/srv", "name": "Ops" }),
     )
     .await;
-    let uri = format!("/ext/canvas/v1/nodes/{shell}");
+    let uri = format!("/ext/canvas/v1/nodes/{guarded}");
     let (status, refused) = t.dana.patch(&uri, json!({ "name": "hacked" })).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
     assert_eq!(refused["error"], "operation_refused");
     let (_, node) = t.max.get(&uri).await;
     assert_eq!(node["name"], "Ops");
     // Max renames it; Dana renames an Agent of the default folder.
-    let (status, _) = t.max.patch(&uri, json!({ "name": "Shell" })).await;
+    let (status, _) = t.max.patch(&uri, json!({ "name": "Infra" })).await;
     assert_eq!(status, StatusCode::OK);
     let agent = pose(&t.max, &t.canvas, json!({ "kind": "agent" })).await;
     let (status, renamed) = t
@@ -620,28 +593,28 @@ async fn send_targets_hide_guarded_nodes_from_who_fails_the_guard() {
 #[tokio::test]
 async fn relaunching_an_unguarded_legacy_session_reopens_it_guarded() {
     let t = team().await;
-    let shell = started(&t.max, &t.canvas, json!({ "kind": "terminal" })).await;
-    let uri = format!("/ext/canvas/v1/nodes/{shell}");
+    let guarded = started(&t.max, &t.canvas, json!({ "folder": "/srv" })).await;
+    let uri = format!("/ext/canvas/v1/nodes/{guarded}");
     t.max.post(&format!("{uri}/terminate"), json!({})).await;
     // Opened by canvas before the guard: the core recorded none.
-    t.host.unguard(&shell);
+    t.host.unguard(&guarded);
     let (status, relaunched) = t.max.post(&format!("{uri}/relaunch"), json!({})).await;
     assert_eq!(status, StatusCode::OK, "{relaunched}");
     assert_eq!(relaunched["state"], "running");
-    assert_eq!(t.host.forgotten(), std::slice::from_ref(&shell));
-    let session = t.host.session(&shell).unwrap();
-    assert_eq!(session.pilot_guard, Some(guard("open_terminal")));
+    assert_eq!(t.host.forgotten(), std::slice::from_ref(&guarded));
+    let session = t.host.session(&guarded).unwrap();
+    assert_eq!(session.pilot_guard, Some(guard("choose_folder")));
     assert_eq!(session.state, HostedState::Running);
 
     // Start on such an ended node reopens it guarded too.
     t.max.post(&format!("{uri}/terminate"), json!({})).await;
-    t.host.unguard(&shell);
-    let (status, _) = start(&t.max, &shell).await;
+    t.host.unguard(&guarded);
+    let (status, _) = start(&t.max, &guarded).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(t.host.forgotten().len(), 2);
     assert_eq!(
-        t.host.session(&shell).unwrap().pilot_guard,
-        Some(guard("open_terminal"))
+        t.host.session(&guarded).unwrap().pilot_guard,
+        Some(guard("choose_folder"))
     );
 }
 
@@ -666,33 +639,33 @@ async fn relaunching_a_guarded_session_keeps_it() {
 #[tokio::test]
 async fn relaunching_a_legacy_session_on_a_core_that_drops_the_guard_is_refused() {
     let t = team().await;
-    let shell = started(&t.max, &t.canvas, json!({ "kind": "terminal" })).await;
-    let uri = format!("/ext/canvas/v1/nodes/{shell}");
+    let guarded = started(&t.max, &t.canvas, json!({ "folder": "/srv" })).await;
+    let uri = format!("/ext/canvas/v1/nodes/{guarded}");
     t.max.post(&format!("{uri}/terminate"), json!({})).await;
-    t.host.unguard(&shell);
+    t.host.unguard(&guarded);
     t.host.drop_pilot_guard(true);
     let (status, refused) = t.max.post(&format!("{uri}/relaunch"), json!({})).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
-    assert_eq!(t.host.session(&shell).unwrap().state, HostedState::Ended);
+    assert_eq!(t.host.session(&guarded).unwrap().state, HostedState::Ended);
 }
 
 #[tokio::test]
 async fn a_developer_neither_starts_nor_relaunches_a_guarded_node() {
     let t = team().await;
-    let posed = pose(&t.max, &t.canvas, json!({ "kind": "terminal" })).await;
+    let posed = pose(&t.max, &t.canvas, json!({ "folder": "/srv" })).await;
     let (status, _) = start(&t.dana, &posed).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let shell = started(
+    let guarded = started(
         &t.max,
         &t.canvas,
         json!({ "kind": "agent", "folder": "/srv" }),
     )
     .await;
-    let uri = format!("/ext/canvas/v1/nodes/{shell}");
+    let uri = format!("/ext/canvas/v1/nodes/{guarded}");
     t.max.post(&format!("{uri}/terminate"), json!({})).await;
     let (status, _) = t.dana.post(&format!("{uri}/relaunch"), json!({})).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, _) = start(&t.dana, &shell).await;
+    let (status, _) = start(&t.dana, &guarded).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(t.host.session(&shell).unwrap().state, HostedState::Ended);
+    assert_eq!(t.host.session(&guarded).unwrap().state, HostedState::Ended);
 }

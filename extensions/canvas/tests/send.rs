@@ -1,7 +1,8 @@
 //! « Send to node » at the HTTP seam (CAN-8): the Agent nodes a selection
 //! may go to (every readable Canvas's active ones), and the send itself: the
 //! PNG kept in the extension's data folder, a line giving its absolute path
-//! laid in the node's input without Enter; a refusal of the core
+//! laid in the node's input without Enter, or the command that fetches it for
+//! a node that does not work on the machine; a refusal of the core
 //! (`session` × `type`) leaves nothing.
 
 mod common;
@@ -71,21 +72,8 @@ async fn the_targets_are_the_active_agents_of_every_readable_canvas() {
     let waiting = agent(&api, &revamp, "DB migration", true).await;
     host.set_state(&waiting, HostedState::AwaitingUser, Some("Apply?"));
     agent(&api, &secret, "Hidden", true).await;
-    let (status, shell) = api
-        .post(
-            &format!("/ext/canvas/v1/canvases/{cockpit}/nodes"),
-            json!({ "kind": "terminal" }),
-        )
-        .await;
-    assert_eq!(status, StatusCode::CREATED);
-    api.post(
-        &format!(
-            "/ext/canvas/v1/nodes/{}/start",
-            shell["id"].as_str().unwrap()
-        ),
-        json!({}),
-    )
-    .await;
+    let aside = agent(&api, &revamp, "Set aside", true).await;
+    host.set_aside(&aside, "Which one?");
     // A Canvas in the Trash: its nodes are out of reach of « Go to node ».
     let trashed = api.canvas("Old", Some("prj-1")).await;
     agent(&api, &trashed, "Gone", true).await;
@@ -193,9 +181,15 @@ async fn a_refused_send_lays_nothing_and_keeps_no_file() {
 
 fn assert_no_file(folder: &std::path::Path) {
     let sends = folder.join("sends");
-    let left: Vec<_> = std::fs::read_dir(&sends)
-        .map(|d| d.flatten().map(|e| e.path()).collect())
-        .unwrap_or_default();
+    let inside = |folder: &std::path::Path| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(folder)
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default()
+    };
+    let left: Vec<_> = inside(&sends)
+        .iter()
+        .flat_map(|node| inside(node))
+        .collect();
     assert!(left.is_empty(), "{left:?} left in {}", sends.display());
 }
 
@@ -214,17 +208,15 @@ async fn only_a_running_agent_takes_an_image() {
     let (status, _) = send(&api, &ended, PNG).await;
     assert_eq!(status, StatusCode::CONFLICT);
 
-    let (_, shell) = api
-        .post(
-            &format!("/ext/canvas/v1/canvases/{canvas}/nodes"),
-            json!({ "kind": "terminal" }),
-        )
-        .await;
-    let shell = shell["id"].as_str().unwrap().to_string();
-    api.post(&format!("/ext/canvas/v1/nodes/{shell}/start"), json!({}))
-        .await;
-    let (status, _) = send(&api, &shell, PNG).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Set aside, it holds no terminal to lay it in.
+    let aside = agent(&api, &canvas, "Aside", true).await;
+    host.set_aside(&aside, "Which one?");
+    let (status, refused) = send(&api, &aside, PNG).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        refused["message"].as_str().unwrap().contains("set aside"),
+        "{refused}"
+    );
 
     let (status, _) = send(&api, "nope", PNG).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -237,7 +229,7 @@ async fn only_a_running_agent_takes_an_image() {
     let (status, _) = send(&api, &gone, PNG).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(host.typed(&gone).is_empty());
-    for key in [&posed, &ended, &shell] {
+    for key in [&posed, &ended, &aside] {
         assert!(host.typed(key).is_empty());
     }
     assert_no_file(folder.path());
@@ -274,7 +266,10 @@ async fn a_send_takes_an_image_only() {
     assert_eq!(status, StatusCode::OK);
     let sent: Value = serde_json::from_slice(&body).unwrap();
     let path = std::path::PathBuf::from(sent["path"].as_str().unwrap());
-    assert_eq!(path.parent().unwrap(), folder.path().join("sends"));
+    assert_eq!(
+        path.parent().unwrap(),
+        folder.path().join("sends").join(&node)
+    );
 }
 
 #[tokio::test]
@@ -294,4 +289,58 @@ async fn a_send_is_no_change_of_the_canvas() {
         "{:?}",
         host.published_names()
     );
+}
+
+#[tokio::test]
+async fn a_node_away_from_the_machine_gets_the_command_that_fetches_the_image() {
+    let folder = tempfile::tempdir().unwrap();
+    let (api, host) = client(folder.path());
+    host.refuse_paths(true);
+    host.repository("prj-1", "/code/app");
+    for project in [Some("prj-1"), None] {
+        let canvas = api.canvas("Sketch", project).await;
+        let node = agent(&api, &canvas, "Sketch to spec", true).await;
+        let (status, sent) = send(&api, &node, PNG).await;
+        assert_eq!(status, StatusCode::OK, "{sent}");
+        assert_eq!(sent["path"], Value::Null, "no path of the machine");
+        let file = sent["file"].as_str().unwrap();
+        assert!(file.starts_with("selection-") && file.ends_with(".png"));
+        assert_eq!(
+            host.typed(&node)[0].1,
+            format!("[image: `pdo ext canvas image {file} > /tmp/{file}`] ")
+        );
+
+        // What the command reads: the image as it was sent.
+        let uri = format!("/ext/canvas/v1/nodes/{node}/images/{file}");
+        let (status, bytes, kind) = api.raw(Method::GET, &uri, None, Vec::new()).await;
+        assert_eq!(
+            (status, kind.as_deref()),
+            (StatusCode::OK, Some("image/png"))
+        );
+        assert_eq!(bytes, PNG);
+    }
+}
+
+#[tokio::test]
+async fn an_image_is_read_by_who_reads_its_canvas_and_by_its_own_node_only() {
+    let folder = tempfile::tempdir().unwrap();
+    let (api, host) = client(folder.path());
+    let canvas = api.canvas("Agent cockpit", Some("prj-1")).await;
+    let node = agent(&api, &canvas, "Infra agent", true).await;
+    let other = agent(&api, &canvas, "Other", true).await;
+    let (_, sent) = send(&api, &node, PNG).await;
+    let file = sent["file"].as_str().unwrap();
+    let uri = |node: &str, file: &str| format!("/ext/canvas/v1/nodes/{node}/images/{file}");
+
+    host.member(&user("dana"), "prj-2", Role::Maintainer);
+    let (status, _) = api.as_actor(user("dana")).get(&uri(&node, file)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    for missing in [
+        uri(&other, file),
+        uri(&node, "selection-nope.png"),
+        uri(&node, "..%2F..%2Fcanvas.db"),
+    ] {
+        let (status, _) = api.get(&missing).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+    }
 }

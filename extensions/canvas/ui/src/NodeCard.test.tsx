@@ -1,94 +1,53 @@
 // A Node de canvas as its Element shows it (CAN-5): its form while not
-// started (prefilled, focused, Enter starts, a full Cap said in the frame,
-// the folder locked, the sentence of its refusal in its tooltip), the core's
+// started (prefilled, focused, Enter starts, a refusal said in the frame, the
+// folder locked, the sentence of its refusal in its tooltip), the core's
 // terminal while it lives, its header (state, Terminate, Relaunch, rename;
-// refused, greyed with the sentence), its ended screen. Under the
-// zoom, its name and state only; off screen, no terminal; in full screen on
-// the board, back by Escape out of its terminal (CAN-6).
+// refused, greyed with the sentence), its ended screen. Under the zoom, its
+// name and state only; off screen, no terminal; in full screen on the board,
+// back by Escape out of its terminal (CAN-6). In a copy of a repository, and
+// while nothing runs it: NodePlaces.test.tsx.
 import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState } from "react";
-import type { CanvasNode, HarnessCatalog, RightName } from "./api";
-import NodeCard, { NodesContext, ZOOM_SETTLE_MS, type NodeView } from "./NodeCard";
+import NodeCard, { ZOOM_SETTLE_MS, type NodeView } from "./NodeCard";
 import NodeFullScreen from "./NodeFullScreen";
-import { formToSend } from "./nodes";
 import { FakeApi } from "./test/fakeApi";
+import NodeBoard, { REFUSALS, type NodeBoardProps } from "./test/nodeBoard";
 import { toasts } from "./test/extensionUi";
-
-const catalog: HarnessCatalog = {
-  harnesses: [
-    { name: "claude", installed: true, models: ["opus", "sonnet"], efforts: ["low", "medium", "high"], hasEffort: true },
-    { name: "copilot", installed: true, models: [], efforts: [], hasEffort: false },
-  ],
-  defaultHarness: "claude",
-  defaultModels: { claude: "sonnet" },
-};
-
-/** The sentences of the refusals, as an extension of rights says them. */
-const REFUSALS: Partial<Record<RightName, string>> = {
-  write: "You can't edit canvases in Project P. Ask a Maintainer of P.",
-  open_terminal: "You can't open terminals in Project P. Ask a Maintainer of P.",
-  choose_folder: "You can't choose a node's folder in Project P. Ask a Maintainer of P.",
-};
 
 /** One node's card, its gestures through `api`, as the board gives them. */
 function Card({
-  api,
   id,
-  canWrite = true,
-  canOpenTerminal = true,
-  canChooseFolder = true,
   posed = false,
   view,
   fullScreen = false,
-}: {
-  api: FakeApi;
+  ...board
+}: Omit<NodeBoardProps, "posed" | "over" | "children"> & {
   id: string;
-  canWrite?: boolean;
-  canOpenTerminal?: boolean;
-  canChooseFolder?: boolean;
   posed?: boolean;
   view?: NodeView;
   /** The board's full screen, as the board shows it. */
   fullScreen?: boolean;
 }) {
-  const [nodes, setNodes] = useState(() => new Map(api.nodeStore));
-  const [full, setFull] = useState<string | null>(null);
-  const keep = (node: CanvasNode) => {
-    setNodes((held) => new Map(held).set(node.id, node));
-    return node;
-  };
   return (
-    <NodesContext.Provider
-      value={{
-        nodes,
-        catalog,
-        defaultFolder: "/code/pdo-extensions",
-        canWrite,
-        canOpenTerminal,
-        canChooseFolder,
-        refusals: REFUSALS,
-        justPosed: new Set(posed ? [id] : []),
-        fullScreen: full,
-        toggleFullScreen: (nodeId) => setFull((current) => (current === nodeId ? null : nodeId)),
-        start: async (nodeId, values) => keep(await api.startNode(nodeId, formToSend(nodes.get(nodeId)!.kind, values))),
-        rename: async (nodeId, name) => keep(await api.changeNode(nodeId, { name })),
-        terminate: async (nodeId) => keep(await api.terminateNode(nodeId)),
-        relaunch: async (nodeId) => keep(await api.relaunchNode(nodeId)),
-      }}
+    <NodeBoard
+      {...board}
+      posed={posed ? [id] : []}
+      over={(full, leave) => fullScreen && full && <NodeFullScreen nodeId={full} onLeave={leave} />}
     >
       <NodeCard nodeId={id} view={view} />
-      {fullScreen && full && <NodeFullScreen nodeId={full} onLeave={() => setFull(null)} />}
-    </NodesContext.Provider>
+    </NodeBoard>
   );
 }
+
+/** The Projet of the Canvas. */
+const PROJECT = { id: "p", name: "P", members: ["/code/pdo-extensions"] , primary_repo: "/code/pdo-extensions" };
 
 describe("a node of the canvas", () => {
   it("is posed with its form prefilled, the focus on its prompt, and Enter starts it", async () => {
     const api = new FakeApi();
     const node = api.addNode("c1", { name: "Agent 4" });
-    render(<Card api={api} id={node.id} posed />);
+    render(<Card api={api} id={node.id} project={PROJECT} posed />);
     const header = screen.getByTestId("node-header");
     expect(within(header).getByTestId("node-name")).toHaveTextContent("Agent 4");
     expect(within(header).getByTestId("node-state")).toHaveTextContent("Not started");
@@ -120,20 +79,18 @@ describe("a node of the canvas", () => {
     );
     // Started: the core's terminal of its session takes the frame.
     const terminal = await screen.findByTestId("session-terminal");
-    expect(terminal).toHaveAttribute("data-session", `pdo-hosted-${node.id}`);
+    expect(terminal).toHaveAttribute("data-session", `pdo-run-${node.id}-__session__-iter-1`);
     expect(screen.getByTestId("node-state")).toHaveTextContent("Running");
     expect(screen.queryByTestId("node-form")).not.toBeInTheDocument();
   });
 
-  it("says a full Cap in its frame and stays not started", async () => {
+  it("says a refused Start in its frame and stays not started", async () => {
     const api = new FakeApi();
-    api.capFull = true;
+    api.refuseStart = "No token for this repository.";
     const node = api.addNode("c1");
     render(<Card api={api} id={node.id} />);
     await userEvent.setup().click(screen.getByRole("button", { name: "Start" }));
-    expect(await screen.findByTestId("node-error")).toHaveTextContent(
-      "Session cap reached (20 / 20). Terminate a session, or raise the cap in Settings.",
-    );
+    expect(await screen.findByTestId("node-error")).toHaveTextContent("No token for this repository.");
     expect(screen.getByTestId("node-form")).toBeInTheDocument();
     expect(screen.getByTestId("node-state")).toHaveTextContent("Not started");
   });
@@ -141,24 +98,11 @@ describe("a node of the canvas", () => {
   it("locks the folder for who may not choose it", () => {
     const api = new FakeApi();
     const node = api.addNode("c1");
-    render(<Card api={api} id={node.id} canChooseFolder={false} />);
+    render(<Card api={api} id={node.id} project={PROJECT} canChooseFolder={false} />);
     expect(screen.queryByRole("textbox", { name: "Folder" })).not.toBeInTheDocument();
     expect(screen.getByTestId("node-folder-locked")).toHaveTextContent("/code/pdo-extensions");
     fireEvent.mouseEnter(screen.getByTestId("node-folder-locked"));
     expect(screen.getByRole("tooltip")).toHaveTextContent(REFUSALS.choose_folder!);
-  });
-
-  it("starts a Terminal on its name and folder alone", async () => {
-    const api = new FakeApi();
-    const node = api.addNode("c1", { kind: "terminal", name: "Terminal 1" });
-    render(<Card api={api} id={node.id} />);
-    expect(screen.queryByRole("textbox", { name: "Initial prompt" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Harness" })).not.toBeInTheDocument();
-    const user = userEvent.setup();
-    await user.type(screen.getByRole("textbox", { name: "Folder" }), "/srv/app{Enter}");
-    await waitFor(() =>
-      expect(api.calls).toEqual([`startNode ${node.id} ${JSON.stringify({ name: "Terminal 1", folder: "/srv/app" })}`]),
-    );
   });
 
   it("shows its state in its header and frame, Terminate while it lives, Relaunch once ended", async () => {
@@ -183,12 +127,12 @@ describe("a node of the canvas", () => {
     expect(screen.queryByTestId("session-terminal")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Terminate" })).not.toBeInTheDocument();
 
-    // A full Cap refuses the relaunch: a toast says so.
-    api.capFull = true;
+    // The relaunch refused: a toast says so.
+    api.refuseStart = "No Runner carries this Project.";
     await user.click(screen.getByRole("button", { name: "Relaunch" }));
     await waitFor(() => expect(toasts.at(-1)?.kind).toBe("error"));
-    expect(toasts.at(-1)?.text).toMatch(/^Session cap reached/);
-    api.capFull = false;
+    expect(toasts.at(-1)?.text).toBe("No Runner carries this Project.");
+    api.refuseStart = null;
     expect(screen.getByRole("button", { name: "Relaunch" })).toHaveAttribute("data-tone", "primary");
     await user.click(screen.getByRole("button", { name: "Relaunch" }));
     expect(await screen.findByTestId("session-terminal")).toBeInTheDocument();
@@ -221,7 +165,7 @@ describe("a node of the canvas", () => {
     );
     expect(screen.queryByTestId("node-form")).not.toBeInTheDocument();
     expect(screen.getByText("Not started yet")).toBeInTheDocument();
-    expect(screen.getByTestId("session-terminal")).toHaveAttribute("data-session", `pdo-hosted-${running.id}`);
+    expect(screen.getByTestId("session-terminal")).toHaveAttribute("data-session", `pdo-run-${running.id}-__session__-iter-1`);
     const terminate = screen.getByRole("button", { name: "Terminate" });
     expect(terminate).toHaveAttribute("aria-disabled", "true");
     const user = userEvent.setup();
@@ -238,31 +182,31 @@ describe("a node of the canvas", () => {
     expect(screen.getByTestId("node-missing")).toHaveTextContent("This node is not on this canvas");
   });
 
-  it("leaves a Developer neither start, drive nor rename a Terminal, nor a node in a chosen folder", async () => {
+  it("leaves who may not choose a folder neither start, drive nor rename a node in a chosen one", async () => {
     const api = new FakeApi();
-    const posed = api.addNode("c1", { kind: "terminal", name: "Terminal 1" });
-    const shell = api.addNode("c1", { kind: "terminal", name: "Terminal 2" });
-    await api.startNode(shell.id, {});
+    const posed = api.addNode("c1", { name: "Posed", folder: "/srv" });
+    const running = api.addNode("c1", { name: "Running", folder: "/srv" });
+    await api.startNode(running.id, {});
     const elsewhere = api.addNode("c1", { name: "Ops", folder: "/srv" });
     await api.startNode(elsewhere.id, {});
     await api.terminateNode(elsewhere.id);
     render(
       <>
-        <Card api={api} id={posed.id} canOpenTerminal={false} canChooseFolder={false} />
-        <Card api={api} id={shell.id} canOpenTerminal={false} canChooseFolder={false} />
-        <Card api={api} id={elsewhere.id} canOpenTerminal={false} canChooseFolder={false} />
+        <Card api={api} id={posed.id} canChooseFolder={false} />
+        <Card api={api} id={running.id} canChooseFolder={false} />
+        <Card api={api} id={elsewhere.id} canChooseFolder={false} />
       </>,
     );
     expect(screen.queryByTestId("node-form")).not.toBeInTheDocument();
     expect(screen.queryByTestId("session-terminal")).not.toBeInTheDocument();
-    expect(screen.getByTestId("node-reserved")).toHaveTextContent(REFUSALS.open_terminal!);
-    expect(screen.getByTestId("node-refusal")).toHaveTextContent(REFUSALS.open_terminal!);
+    expect(screen.getByTestId("node-reserved")).toHaveTextContent(REFUSALS.choose_folder!);
+    expect(screen.getByTestId("node-refusal")).toHaveTextContent(REFUSALS.choose_folder!);
     // Terminate and Relaunch are greyed, with why: the daemon refuses both
     // to who may not open the node.
     const terminate = screen.getByRole("button", { name: "Terminate" });
     expect(terminate).toHaveAttribute("aria-disabled", "true");
     fireEvent.mouseEnter(terminate);
-    expect(screen.getByRole("tooltip")).toHaveTextContent(REFUSALS.open_terminal!);
+    expect(screen.getByRole("tooltip")).toHaveTextContent(REFUSALS.choose_folder!);
     fireEvent.mouseLeave(terminate);
     const relaunch = screen.getByRole("button", { name: "Relaunch" });
     expect(relaunch).toHaveAttribute("aria-disabled", "true");
@@ -367,7 +311,7 @@ describe("a node of the canvas", () => {
 
     // One terminal, of the same session, in full screen; the Element says where it is.
     const view = screen.getByTestId("node-full-screen-view");
-    expect(within(view).getByTestId("session-terminal")).toHaveAttribute("data-session", `pdo-hosted-${node.id}`);
+    expect(within(view).getByTestId("session-terminal")).toHaveAttribute("data-session", `pdo-run-${node.id}-__session__-iter-1`);
     expect(screen.getAllByTestId("session-terminal")).toHaveLength(1);
     // Not under Excalidraw's scale: no zoom imposed on its terminal.
     expect(within(view).getByTestId("session-terminal")).toHaveAttribute("data-zoom", "1");
@@ -394,7 +338,7 @@ describe("a node of the canvas", () => {
     document.removeEventListener("keydown", seenAfter);
     expect(seenAfter).not.toHaveBeenCalled();
     expect(screen.queryByTestId("node-full-screen-view")).not.toBeInTheDocument();
-    expect(screen.getByTestId("session-terminal")).toHaveAttribute("data-session", `pdo-hosted-${node.id}`);
+    expect(screen.getByTestId("session-terminal")).toHaveAttribute("data-session", `pdo-run-${node.id}-__session__-iter-1`);
 
     // The same button, twice.
     await user.click(screen.getByRole("button", { name: "Full screen" }));

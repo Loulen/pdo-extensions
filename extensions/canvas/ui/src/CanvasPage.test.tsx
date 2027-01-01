@@ -169,8 +169,8 @@ describe("the canvas page", () => {
     const canvas = api.add("Agent cockpit", "p-pdo", { nodes: { active: 2, awaiting: 1 } });
     const infra = api.addNode(canvas.id, { name: "Infra agent" });
     await api.startNode(infra.id, {});
-    const shell = api.addNode(canvas.id, { name: "Terminal 1", kind: "terminal" });
-    await api.startNode(shell.id, {});
+    const reviewer = api.addNode(canvas.id, { name: "Reviewer" });
+    await api.startNode(reviewer.id, {});
     api.addNode(canvas.id, { name: "Idle" });
     api.calls = [];
     open(api);
@@ -184,7 +184,7 @@ describe("the canvas page", () => {
     const rows = within(dialog).getAllByTestId("node-row");
     expect(rows.map((r) => r.textContent)).toEqual([
       expect.stringMatching(/^Infra agentrunning · /),
-      expect.stringMatching(/^Terminal 1running · /),
+      expect.stringMatching(/^Reviewerrunning · /),
     ]);
     expect(dialog).toHaveTextContent("Restoring the canvas brings them back, ended.");
 
@@ -198,7 +198,7 @@ describe("the canvas page", () => {
     await user.click(await screen.findByRole("button", { name: "Terminate and move to trash" }));
     await waitFor(() => expect(api.calls).toEqual([`trash ${canvas.id}`]));
     expect(api.nodeStore.get(infra.id)?.state).toBe("ended");
-    expect(api.nodeStore.get(shell.id)?.state).toBe("ended");
+    expect(api.nodeStore.get(reviewer.id)?.state).toBe("ended");
     await waitFor(() => expect(toasts.at(-1)?.text).toBe("“Agent cockpit” moved to the trash"));
   });
 
@@ -253,7 +253,7 @@ describe("the canvas page", () => {
     api.add("Not mine", "p-pdo", {
       trashed_at: "2026-10-26T10:00:00.000Z",
       rights: {
-        write: true, trash: true, restore: true, purge: false, open_terminal: true, choose_folder: true,
+        write: true, trash: true, restore: true, purge: false, choose_folder: true,
         refusals: { purge: CANT_DELETE },
       },
     });
@@ -315,8 +315,8 @@ describe("the canvas page", () => {
   it("opens read-only for who may only read, its gestures greyed with the sentence once at the menu's foot", async () => {
     const api = new FakeApi(projects);
     api.rights = {
-      write: false, trash: false, restore: false, purge: false, open_terminal: false, choose_folder: false,
-      refusals: { write: CANT_EDIT, trash: CANT_EDIT, restore: CANT_EDIT, purge: CANT_DELETE, open_terminal: CANT_EDIT, choose_folder: CANT_EDIT },
+      write: false, trash: false, restore: false, purge: false, choose_folder: false,
+      refusals: { write: CANT_EDIT, trash: CANT_EDIT, restore: CANT_EDIT, purge: CANT_DELETE, choose_folder: CANT_EDIT },
     };
     const canvas = api.add("Cockpit", "p-pdo");
     open(api, canvas.id);
@@ -381,7 +381,7 @@ describe("the canvas page", () => {
     const trashed = api.add("Archived", "p-pdo", {
       trashed_at: "2026-10-26T10:00:00.000Z",
       rights: {
-        write: false, trash: false, restore: false, purge: false, open_terminal: false, choose_folder: false,
+        write: false, trash: false, restore: false, purge: false, choose_folder: false,
         refusals: { restore: CANT_EDIT },
       },
     });

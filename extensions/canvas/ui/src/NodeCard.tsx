@@ -1,33 +1,46 @@
 // What a Node de canvas shows in its Element (Excalidraw's `renderEmbeddable`,
-// design of CAN-1, decisions 2 to 4, 6 and 7): its header, then its form while
-// it is not started, the core's session terminal while it lives (Pilote,
-// Spectateur, Prise de main: the core's), or its ended screen, greyed, with
-// how a relaunch goes. Its frame says its state: dashed not started, amber
-// while it waits for someone. Under 50 % of zoom, its name and state only, at
-// a size read at any zoom; off screen, no terminal; in full screen
-// (NodeFullScreen), its terminal is there, not here.
-import { createContext, memo, useContext, useEffect, useMemo, useState, type CSSProperties } from "react";
-import { Bot, Maximize2, Minimize2, SquareTerminal } from "lucide-react";
+// design of CAN-1, decisions 2 to 4, 6 and 7; ACD-723): its header, then its
+// form while it is not started, its place in the line of a Runner and its
+// preparation there, the core's session terminal while it runs (Pilote,
+// Spectateur, Prise de main: the core's), its last screen once set aside, or
+// its ended screen, greyed, with how a relaunch goes. Its frame says its
+// state: dashed not started, amber while it waits for someone. Under 50 % of
+// zoom, its name and state only, at a size read at any zoom; off screen, no
+// terminal; in full screen (NodeFullScreen), its terminal is there, not here.
+import { createContext, memo, useContext, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { Bot, Maximize2, Minimize2 } from "lucide-react";
 import { IconButton, SessionTerminal, toast } from "@pdo/extension-ui";
-import type { CanvasNode, HarnessCatalog, RightName } from "./api";
-import { ApiError, GENERIC_REFUSAL } from "./api";
+import type { CanvasNode, HarnessCatalog, Project, RightName, RunStanding } from "./api";
+import { GENERIC_REFUSAL } from "./api";
 import NodeHeader, { StateChip } from "./NodeHeader";
 import NodeForm from "./NodeForm";
 import { DetailsButton } from "./NodeDrawer";
-import { harnessLine, isActive, refusalText, type FormValues } from "./nodes";
-import { timeAgo } from "./model";
+import { NodeEnded, NodePreparing, NodeSetAside, NodeWaiting } from "./NodeStandings";
+import { harnessLine, isActive, type FormValues } from "./nodes";
+import { copyLine, placeFormOf, repositoryOf } from "./place";
+import { standingOf, type NodeStanding } from "./standing";
+import type { Branches } from "./useNodeReads";
 import { cn } from "./cn";
 
 /** What the board gives its nodes. */
 export interface NodesContext {
   nodes: ReadonlyMap<string, CanvasNode>;
   catalog: HarnessCatalog | null;
-  /** The Canvas's default folder, as shown. */
+  /** The Projet of the Canvas; `null` outside any, or unread. */
+  project: Project | null;
+  /** Whether the host lets a folder of the daemon's machine be chosen. */
+  folders: boolean;
+  /** The Canvas's default folder there, as shown. */
   defaultFolder: string;
+  /** The branches of the repositories of the Projet. */
+  branches: Branches;
+  /** Where the Runs of the nodes that wait or are prepared stand. */
+  runs: ReadonlyMap<string, RunStanding | null>;
+  /** The last screen of the session of a Run; `null` when unreadable. */
+  readScreen(runId: string): Promise<string | null>;
   /** Whether the caller may draw on the Canvas (and so drive its nodes). */
   canWrite: boolean;
-  /** The actions of `canvas/machine`: a Terminal, a folder of one's choice. */
-  canOpenTerminal: boolean;
+  /** The action of `canvas/machine`: a folder of one's choice. */
   canChooseFolder: boolean;
   /** The sentence of each of these rights refused, as a person reads it. */
   refusals?: Partial<Record<RightName, string>>;
@@ -41,6 +54,8 @@ export interface NodesContext {
   rename(id: string, name: string): Promise<CanvasNode>;
   terminate(id: string): Promise<CanvasNode>;
   relaunch(id: string): Promise<CanvasNode>;
+  /** Resumes a node set aside, its agent told `answer` when there is one. */
+  resume(id: string, answer: string | null): Promise<CanvasNode>;
   /** The node whose detail the drawer shows (CAN-7). */
   details?: string | null;
   /** Opens the drawer on a node's detail; `null` closes it. */
@@ -62,31 +77,28 @@ export interface NodeView {
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** What the caller may do on the nodes' Canvas, and why not. */
-export type NodeRights = Pick<NodesContext, "canWrite" | "canOpenTerminal" | "canChooseFolder" | "refusals">;
+export type NodeRights = Pick<NodesContext, "canWrite" | "canChooseFolder" | "refusals">;
 
 /** Why the caller may not use `right` on the nodes' Canvas; `undefined` when it may. */
-export function refusalIn(context: NodeRights, right: "write" | "open_terminal" | "choose_folder"): string | undefined {
-  const allowed = { write: context.canWrite, open_terminal: context.canOpenTerminal, choose_folder: context.canChooseFolder }[right];
+export function refusalIn(context: NodeRights, right: "write" | "choose_folder"): string | undefined {
+  const allowed = right === "write" ? context.canWrite : context.canChooseFolder;
   return allowed ? undefined : (context.refusals?.[right] ?? GENERIC_REFUSAL);
 }
 
 /**
  * Why the caller may not pilot `node`, `undefined` when it may: draw on the
- * Canvas, then, for a Terminal or a folder of someone's choice, run on the
- * machine beyond what the caller may open. The daemon guards its session,
- * its name and its Element with it.
+ * Canvas, then, for a folder of someone's choice, run on the machine
+ * beyond what the caller may open. The daemon guards its session, its name and
+ * its Element with it.
  */
-export function pilotRefusal(context: NodeRights, node: Pick<CanvasNode, "kind" | "folder">): string | undefined {
-  return (
-    refusalIn(context, "write") ??
-    (node.kind === "terminal" ? refusalIn(context, "open_terminal") : undefined) ??
-    (node.folder !== null ? refusalIn(context, "choose_folder") : undefined)
-  );
+export function pilotRefusal(context: NodeRights, node: Pick<CanvasNode, "folder">): string | undefined {
+  return refusalIn(context, "write") ?? (node.folder !== null ? refusalIn(context, "choose_folder") : undefined);
 }
 
 /**
  * The gestures of a node, through the board, as its card and its full screen
- * make them: a refusal of Start said in the frame, the others in a toast.
+ * make them: a refusal of Start or of an answer said in the frame, the others
+ * in a toast.
  */
 export function useNodeGestures(context: NodesContext, node: CanvasNode) {
   const [busy, setBusy] = useState(false);
@@ -96,21 +108,26 @@ export function useNodeGestures(context: NodesContext, node: CanvasNode) {
     try {
       await run();
       setError(null);
+      return true;
     } catch (e) {
-      report(e instanceof ApiError ? refusalText(e) : message(e));
+      report(message(e));
+      return false;
     } finally {
       setBusy(false);
     }
   };
   const fail = (text: string) => toast(text, "error");
-  // A Terminal, or a node in a folder of someone's choice, runs on the
-  // machine beyond what the caller may open: they neither start it nor drive
+  // A node in a folder of someone's choice runs on the machine beyond what
+  // the caller may open: they neither start it nor drive
   // its terminal (it acts with the rights of who started it). The daemon
   // refuses the start; the terminal is not shown.
   const writeRefusal = refusalIn(context, "write");
   const driveRefusal = pilotRefusal(context, node);
   const canDrive = driveRefusal === undefined;
   const live = isActive(node.state) && node.session !== null;
+  const runId = node.session?.run_id;
+  const run = runId ? context.runs.get(runId) : undefined;
+  const standing = standingOf(node, run);
   return {
     busy,
     error,
@@ -120,13 +137,72 @@ export function useNodeGestures(context: NodesContext, node: CanvasNode) {
     /** Why the caller may not run this node: Start, rename, Terminate, Relaunch, its terminal. */
     driveRefusal,
     live,
-    /** Its terminal shows: live, and the caller may drive it or only reads. */
-    showsTerminal: live && (canDrive || !context.canWrite),
+    /** What is known of its Run, and how it stands. */
+    run,
+    standing,
+    /** `harness · model · repo@branch`, as its header says it. */
+    line: lineOf(context, node),
+    /** Its terminal shows, or its last screen: the caller may drive it or only reads. */
+    showsTerminal: live && !WITHOUT_SCREEN.has(standing) && (canDrive || !context.canWrite),
     start: (values: FormValues) => void gesture(() => context.start(node.id, values), setError),
     rename: (name: string) => void gesture(() => context.rename(node.id, name), fail),
     terminate: () => void gesture(() => context.terminate(node.id), fail),
     relaunch: () => void gesture(() => context.relaunch(node.id), fail),
+    resume: (answer: string | null) => gesture(() => context.resume(node.id, answer), setError),
   };
+}
+
+/** The standings of a live node that has no screen yet. */
+const WITHOUT_SCREEN: ReadonlySet<NodeStanding> = new Set(["waiting", "preparing"]);
+
+/** What the header of `node` says of what runs it, and of the copy it works in. */
+function lineOf(context: NodesContext, node: CanvasNode): string | null {
+  const repository = repositoryOf(node, context.project);
+  const branches = repository ? context.branches.known.get(repository) : undefined;
+  const parts = [harnessLine(node, context.catalog), copyLine(node, context.project, branches)];
+  return parts.filter((part) => part !== null).join(" · ") || null;
+}
+
+/**
+ * What a live node shows under its header, on the Canvas as in full screen:
+ * why nothing runs yet, its last screen once set aside, else its `terminal`.
+ */
+export function NodeBody({
+  context,
+  node,
+  gestures,
+  terminal,
+}: {
+  context: NodesContext;
+  node: CanvasNode;
+  gestures: ReturnType<typeof useNodeGestures>;
+  terminal: ReactNode;
+}) {
+  const { run, standing } = gestures;
+  if (standing === "waiting") return <NodeWaiting node={node} run={run} />;
+  if (standing === "preparing") return <NodePreparing node={node} run={run} project={context.project} />;
+  if (!gestures.showsTerminal) {
+    return (
+      <div
+        className="flex flex-1 items-center justify-center bg-surface-1 px-6 text-center text-sm text-text-3"
+        data-testid="node-reserved"
+      >
+        {gestures.driveRefusal}
+      </div>
+    );
+  }
+  if (standing !== "set_aside") return terminal;
+  return (
+    <NodeSetAside
+      node={node}
+      run={run}
+      refusal={gestures.driveRefusal}
+      busy={gestures.busy}
+      error={gestures.error}
+      readScreen={context.readScreen}
+      onResume={gestures.resume}
+    />
+  );
 }
 
 /** The header's Full screen, or back to the Canvas. */
@@ -193,7 +269,7 @@ function NodeCard({ nodeId, view }: { nodeId: string; view?: NodeView }) {
       </div>
     );
   }
-  if (view?.compact) return <CompactNode node={node} zoom={view.zoom} />;
+  if (view?.compact) return <CompactNode context={context} node={node} zoom={view.zoom} />;
   return <FullNode context={context} node={node} onScreen={view?.onScreen ?? true} zoom={view?.zoom || 1} />;
 }
 
@@ -220,7 +296,7 @@ function FullNode({
   zoom: number;
 }) {
   const gestures = useNodeGestures(context, node);
-  const { busy, error, canDrive, driveRefusal, live } = gestures;
+  const { busy, error, canDrive, driveRefusal, live, run } = gestures;
   const elsewhere = context.fullScreen === node.id;
 
   return (
@@ -235,7 +311,8 @@ function FullNode({
     >
       <NodeHeader
         node={node}
-        harness={harnessLine(node, context.catalog)}
+        run={run}
+        harness={gestures.line}
         actRefusal={gestures.writeRefusal}
         driveRefusal={driveRefusal}
         busy={busy}
@@ -244,7 +321,7 @@ function FullNode({
         onRelaunch={gestures.relaunch}
         extra={
           <>
-            <DetailsButton node={node} />
+            {gestures.standing !== "waiting" && <DetailsButton node={node} />}
             {gestures.showsTerminal && <FullScreenButton context={context} node={node} />}
           </>
         }
@@ -254,7 +331,8 @@ function FullNode({
           <NodeForm
             node={node}
             catalog={context.catalog}
-            defaultFolder={context.defaultFolder}
+            place={placeFormOf(node, context.project, context.folders, context.defaultFolder)}
+            branches={context.branches}
             folderRefusal={refusalIn(context, "choose_folder")}
             autoFocus={context.justPosed.has(node.id)}
             error={error}
@@ -270,27 +348,29 @@ function FullNode({
             {context.canWrite && <span data-testid="node-refusal">{driveRefusal}</span>}
           </div>
         )
-      ) : live && !gestures.showsTerminal ? (
-        <div
-          className="flex flex-1 items-center justify-center bg-surface-1 px-6 text-center text-sm text-text-3"
-          data-testid="node-reserved"
-        >
-          {driveRefusal}
-        </div>
-      ) : live && elsewhere ? (
+      ) : !live ? (
+        <NodeEnded node={node} project={context.project} />
+      ) : elsewhere && gestures.showsTerminal ? (
         <div
           className="flex flex-1 items-center justify-center bg-surface-1 text-sm text-text-3"
           data-testid="node-in-full-screen"
         >
           Open in full screen
         </div>
-      ) : live && !onScreen ? (
-        // Off screen: no terminal held open; the session goes on.
-        <div className="flex-1 bg-surface-1" data-testid="node-off-screen" />
-      ) : live ? (
-        <NodeTerminal session={node.session!.id} zoom={zoom} />
       ) : (
-        <Ended node={node} />
+        <NodeBody
+          context={context}
+          node={node}
+          gestures={gestures}
+          terminal={
+            onScreen ? (
+              <NodeTerminal session={node.session!.id} zoom={zoom} />
+            ) : (
+              // Off screen: no terminal held open; the session goes on.
+              <div className="flex-1 bg-surface-1" data-testid="node-off-screen" />
+            )
+          }
+        />
       )}
     </div>
   );
@@ -337,8 +417,8 @@ function NodeTerminal({ session, zoom }: { session: string; zoom: number }) {
  * A node under the zoom where it is read: its name and state, at a size read
  * at any zoom (in inverse ratio to it), no terminal.
  */
-function CompactNode({ node, zoom }: { node: CanvasNode; zoom: number }) {
-  const Icon = node.kind === "agent" ? Bot : SquareTerminal;
+function CompactNode({ context, node, zoom }: { context: NodesContext; node: CanvasNode; zoom: number }) {
+  const run = node.session?.run_id ? context.runs.get(node.session.run_id) : undefined;
   return (
     <div
       className={cn("flex h-full w-full items-center justify-center rounded border bg-surface-0 text-text", frameTone(node.state))}
@@ -353,29 +433,10 @@ function CompactNode({ node, zoom }: { node: CanvasNode; zoom: number }) {
         data-testid="node-compact"
       >
         <span className="flex items-center gap-1.5 text-md font-semibold">
-          <Icon size={14} className="shrink-0 text-text-3" aria-label={node.kind === "agent" ? "Agent" : "Terminal"} />
+          <Bot size={14} className="shrink-0 text-text-3" aria-label="Agent" />
           <span data-testid="node-name">{node.name}</span>
         </span>
-        <StateChip state={node.state} />
-      </div>
-    </div>
-  );
-}
-
-/** An ended node: its screen greyed, when it ended, how a relaunch goes. */
-export function Ended({ node }: { node: CanvasNode }) {
-  const when = node.session?.updated_at ? timeAgo(node.session.updated_at) : null;
-  return (
-    <div className="relative flex min-h-0 flex-1 flex-col bg-surface-1 opacity-80" data-testid="node-ended">
-      <div className="absolute inset-0 grid place-items-center p-4">
-        <div className="max-w-sm rounded border border-line bg-surface-2 px-4 py-2 text-center text-xs">
-          <div className="text-text-2">{when ? `Session ended ${when}` : "Session ended"}</div>
-          <div className="text-text-3">
-            {node.kind === "agent"
-              ? "Relaunch resumes the conversation when the harness can."
-              : "Relaunch opens a new shell in the same folder."}
-          </div>
-        </div>
+        <StateChip node={node} run={run} />
       </div>
     </div>
   );

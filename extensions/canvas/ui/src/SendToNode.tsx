@@ -1,6 +1,6 @@
 // « Send to node… » once asked (CAN-8): the image of the selection made by the
 // board, the nodes it may go to read from the daemon, the list
-// (SendPicker.tsx); a send lays the image's path in the node's prompt, not
+// (SendPicker.tsx); a send lays how to read the image in the node's prompt, not
 // submitted, then a toast offers « Go to node ». Outside Excalidraw: the board
 // gives the image.
 import { useEffect, useState } from "react";

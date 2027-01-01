@@ -1,11 +1,11 @@
 {
   "id": "canvas",
   "name": "Canvas",
-  "description": "Infinite Excalidraw canvases, listed by Project, with live collaboration and agent or terminal nodes.",
+  "description": "Infinite Excalidraw canvases, listed by Project, with live collaboration and agent nodes.",
   "bin": "canvas-extension",
   "ui": "canvas.js",
   "readme": "README.md",
-  "contract": "1.7",
+  "contract": "1.17",
   "hooks": ["on_event", "session_env", "session_preamble"],
   "adds": {
     "screens": ["Canvas"],

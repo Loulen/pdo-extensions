@@ -42,7 +42,7 @@ use crate::domain::{Canvas, CanvasState, Element, FileMeta, Invalid};
 use live::{Identity, Live};
 
 pub use nodes::{NewNode, NodeChange, NodeCounts, NodeState, NodeView};
-pub use ports::{Raster, RasterError, SaveOutcome, Sends, Store, StoreError};
+pub use ports::{KeptImage, Raster, RasterError, SaveOutcome, Sends, Store, StoreError};
 pub use send::{SendTarget, Sent};
 
 /// The kind of the Ressource of a Canvas: `canvas/canvas`.
@@ -73,8 +73,6 @@ pub enum CanvasError {
     Conflict(String),
     /// The Host refused the Operation.
     Denied(Denied),
-    /// The Cap de sessions concurrentes is full: a node does not start.
-    Cap(String),
     /// The core holds no Session hébergée (or could not answer).
     Unavailable(String),
     Storage(String),
@@ -86,7 +84,6 @@ impl std::fmt::Display for CanvasError {
             CanvasError::Invalid(m)
             | CanvasError::NotFound(m)
             | CanvasError::Conflict(m)
-            | CanvasError::Cap(m)
             | CanvasError::Unavailable(m)
             | CanvasError::Storage(m) => f.write_str(m),
             CanvasError::Denied(denied) => write!(f, "{denied}"),
@@ -119,10 +116,8 @@ pub struct Rights {
     pub restore: bool,
     /// Delete for good: Suppression.
     pub purge: bool,
-    /// Pose a Terminal node: `canvas/machine` × `open_terminal`.
-    pub open_terminal: bool,
-    /// Start a node out of the default folder: `canvas/machine` ×
-    /// `choose_folder`.
+    /// Start a node out of the default folder: the Host lets a folder of the
+    /// daemon's machine be chosen, and `canvas/machine` × `choose_folder`.
     pub choose_folder: bool,
     /// For each right refused, the sentence a person reads: what they cannot
     /// do and whom to ask, as the extension of rights says it (never a Role's
@@ -143,8 +138,6 @@ pub struct Refusals {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub purge: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub open_terminal: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub choose_folder: Option<String>,
 }
 
@@ -155,7 +148,6 @@ impl From<Refusals> for Rights {
             trash: refusals.trash.is_none(),
             restore: refusals.restore.is_none(),
             purge: refusals.purge.is_none(),
-            open_terminal: refusals.open_terminal.is_none(),
             choose_folder: refusals.choose_folder.is_none(),
             refusals,
         }
@@ -173,6 +165,10 @@ pub struct CanvasView {
     /// Its deep link: `#/ext/canvas/topbar/end/<id>`.
     pub link: String,
     pub rights: Rights,
+    /// Why no node works in a folder of the daemon's machine now, as the Host
+    /// says it: a node then works in a copy of a repository, or in an empty
+    /// folder. `None` while one may.
+    pub machine_folder_refused: Option<String>,
     /// Its nodes that hold a session, and those of them that wait for
     /// someone.
     pub nodes: NodeCounts,
@@ -374,6 +370,27 @@ fn action(name: &str) -> Verb {
     Verb::Action(name.to_string())
 }
 
+/// Holds in `held` the Element `data` deleted, in place of the copy `sent` of
+/// it: one version above that copy, never past the ceiling, where the deleted
+/// copy wins all the same ([`Element::wins_over`]).
+fn hold_deleted(
+    held: &mut std::collections::HashMap<String, Element>,
+    data: &Value,
+    sent: &Element,
+) -> Result<(), CanvasError> {
+    let version = sent
+        .version
+        .max(held.get(&sent.id).map_or(0, |h| h.version))
+        .saturating_add(1)
+        .min(MAX_VERSION);
+    let mut data = data.clone();
+    data["version"] = json!(version);
+    data["isDeleted"] = json!(true);
+    let again = Element::from_json(data).map_err(|e| CanvasError::Invalid(e.0))?;
+    held.insert(again.id.clone(), again);
+    Ok(())
+}
+
 /// The use cases.
 pub struct App {
     store: Arc<dyn Store>,
@@ -476,14 +493,12 @@ impl App {
 
     fn rights(&self, actor: &Actor, canvas: &Canvas) -> Rights {
         let on = |verb: Verb| operation(verb, Some(&canvas.id), canvas.projects());
-        let (open_terminal, choose_folder) = self.machine_refusals(actor, canvas);
         Rights::from(Refusals {
             write: self.refusal(actor, &on(Verb::Update)),
             trash: self.refusal(actor, &on(action("trash"))),
             restore: self.refusal(actor, &on(action("restore"))),
             purge: self.refusal(actor, &on(Verb::Delete)),
-            open_terminal,
-            choose_folder,
+            choose_folder: self.folder_refusal(actor, canvas),
         })
     }
 
@@ -509,6 +524,7 @@ impl App {
             link: link(&canvas.id),
             project_name,
             rights,
+            machine_folder_refused: self.host.hosted_path_refused(),
             canvas,
             nodes: NodeCounts::default(),
         };
@@ -664,7 +680,7 @@ impl App {
         self.authorize(actor, &op)?;
         Self::active(&canvas)?;
         self.authorize_pilots(actor, &canvas)?;
-        let nodes = self.store.nodes(Some(id))?.into_iter().map(|n| n.id);
+        let nodes = self.store.nodes(Some(id))?;
         if let Some(refusal) = self
             .end_nodes(actor, &canvas, nodes)
             .await
@@ -703,8 +719,10 @@ impl App {
     }
 
     /// Deletes a Canvas of the Trash for good, its scene and files with it:
-    /// the Droit de suppression.
-    pub fn purge(&self, actor: &Actor, id: &str) -> Result<(), CanvasError> {
+    /// the Droit de suppression. The sessions of its nodes go with it, and the
+    /// images sent to them; one the core refuses to end or forget keeps the
+    /// Canvas in the Trash.
+    pub async fn purge(&self, actor: &Actor, id: &str) -> Result<(), CanvasError> {
         let canvas = self.find(id)?;
         let op = operation(Verb::Delete, Some(id), canvas.projects());
         self.authorize(actor, &op)?;
@@ -713,6 +731,10 @@ impl App {
                 "canvas `{}` is not in the trash: move it there first",
                 canvas.name
             )));
+        }
+        self.authorize_pilots(actor, &canvas)?;
+        for node in self.store.nodes(Some(id))? {
+            self.forget_node(actor, node, &canvas).await?;
         }
         self.store.purge(id)?;
         self.live.close(id);
@@ -749,7 +771,8 @@ impl App {
     /// only when it wins over the stored copy, and the background when given.
     /// `origin`: the live session of the sender, which the relay skips. A
     /// node whose Element left the scene (the browser asked first) has its
-    /// session terminated; its Element restored, it is back ended. Deleting
+    /// session terminated and forgotten; its Element restored, it is back, not
+    /// started. Deleting
     /// or adding the Element of a node `actor` may not open refuses the whole
     /// save; bringing back the deleted Element of a node `actor` may not
     /// open keeps it deleted, its stored copy answered as stale.
@@ -792,8 +815,13 @@ impl App {
             self.scene_saved(actor, op, &canvas, &outcome, origin);
         }
         let removed = self.nodes_removed(id, &deleting, &outcome.applied)?;
-        for refusal in self.end_nodes(actor, &canvas, removed).await {
-            eprintln!("canvas: a node whose element left the scene goes on: {refusal}");
+        for id in removed {
+            let Some(node) = self.canvas_node(&canvas, &id)? else {
+                continue;
+            };
+            if let Err(refusal) = self.forget_node(actor, node, &canvas).await {
+                eprintln!("canvas: a node whose element left the scene is kept: {refusal}");
+            }
         }
         Ok(outcome)
     }
@@ -836,7 +864,8 @@ impl App {
     /// id, is the deleted copy to save in place of the one sent, a version
     /// above it so that it wins in every browser, the sender's included (the
     /// save answers it as stale), rather than a refusal its browser would
-    /// stay stuck on.
+    /// stay stuck on. An Element that shows a Terminal the update removed is
+    /// held the same way, whoever sends it.
     fn authorize_shown(
         &self,
         actor: &Actor,
@@ -855,18 +884,24 @@ impl App {
                 .flatten()
                 .map(str::to_string)
         };
+        let terminals = self.store.removed_terminals()?;
         let mut nodes = std::collections::BTreeSet::new();
         let mut restoring = Vec::new();
+        let mut held: std::collections::HashMap<String, Element> = Default::default();
         for e in incoming {
             let before = stored.get(&e.id);
             if !e.wins_over(before) {
                 continue;
             }
             let (was, is) = (before.and_then(showing), showing(e));
+            if is.as_ref().is_some_and(|node| terminals.contains(node)) {
+                hold_deleted(&mut held, &e.data, e)?;
+                continue;
+            }
             match (before, is) {
                 (_, is) if was == is => {}
                 (Some(b), Some(is)) if b.deleted && shown_by(&b.data) == Some(is.as_str()) => {
-                    restoring.push((is, b, e.version));
+                    restoring.push((is, b, e));
                 }
                 (_, is) => nodes.extend(was.into_iter().chain(is)),
             }
@@ -876,7 +911,6 @@ impl App {
                 self.authorize_pilot(actor, &node, canvas)?;
             }
         }
-        let mut held: std::collections::HashMap<String, Element> = Default::default();
         for (node, deleted, sent) in restoring {
             let Some(node) = self.canvas_node(canvas, &node)? else {
                 continue;
@@ -884,17 +918,7 @@ impl App {
             if self.may_pilot(actor, &node, canvas) {
                 continue;
             }
-            // One above the copy sent, never past the ceiling: there the
-            // deleted copy wins all the same (`Element::wins_over`).
-            let version = sent
-                .max(held.get(&deleted.id).map_or(0, |h| h.version))
-                .saturating_add(1)
-                .min(MAX_VERSION);
-            let mut data = deleted.data.clone();
-            data["version"] = json!(version);
-            data["isDeleted"] = json!(true);
-            let again = Element::from_json(data).map_err(|e| CanvasError::Invalid(e.0))?;
-            held.insert(again.id.clone(), again);
+            hold_deleted(&mut held, &deleted.data, sent)?;
         }
         Ok(held)
     }

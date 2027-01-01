@@ -1,49 +1,62 @@
-// The header of a Node de canvas (design of CAN-1, decision 3 and 4): its
-// kind's icon, its name (double-click to rename), the chip of its state,
-// `harness · model` in mono, then its gestures: Terminate while it lives (red
-// on hover), Relaunch once it ended (primary, plain when refused); refused, a
-// gesture stays greyed, its tooltip the sentence of the refusal. Always clickable, the node's terminal
-// inert or not: its controls take the pointer (`pdo-node-live`), its empty
-// part lets Excalidraw select and move the node.
+// The header of a Node de canvas (design of CAN-1, decision 3 and 4;
+// ACD-723): its icon, its name (double-click to rename), the chip of its state
+// (its place in the line while it waits for one), `harness · model ·
+// repo@branch` in mono, then its gestures: Cancel until it runs, Terminate
+// while it lives (red on hover), Relaunch once it ended (primary, plain when
+// refused); refused, a gesture stays greyed, its tooltip the sentence of the
+// refusal. Always clickable, the node's terminal inert or not: its controls
+// take the pointer (`pdo-node-live`), its empty part lets Excalidraw select
+// and move the node.
 import { useState, type ReactNode } from "react";
-import { Bot, Loader2, RotateCw, Square, SquareTerminal } from "lucide-react";
+import { Bot, Hourglass, Loader2, Moon, RotateCw, Square } from "lucide-react";
 import { Button } from "@pdo/extension-ui";
 import type { CanvasNode } from "./api";
-import { isActive, STATE_LABEL } from "./nodes";
+import { isActive } from "./nodes";
+import { standingLabel, standingOf, type KnownRun, type NodeStanding } from "./standing";
 import InlineEdit from "./InlineEdit";
 import { cn } from "./cn";
 
-/** The dot and the edge of each state: the core's status colours. */
-const STATE_TONE: Record<CanvasNode["state"], string> = {
+/** The dot and the edge of each standing: the core's status colours. */
+const TONE: Record<NodeStanding, string> = {
   not_started: "text-text-3 border-line-strong",
+  waiting: "text-text-2 border-line-strong",
+  preparing: "text-text-2 border-line-strong",
   starting: "text-text-2 border-line-strong",
   running: "text-st-running border-st-running/40",
   awaiting_user: "text-st-await border-st-await/50",
+  set_aside: "text-text-2 border-line-strong",
   ended: "text-text-3 border-line",
 };
 
-export function StateChip({ state }: { state: CanvasNode["state"] }) {
+/** What stands in place of the dot. */
+const ICON: Partial<Record<NodeStanding, ReactNode>> = {
+  waiting: <Hourglass size={9} aria-hidden />,
+  preparing: <Loader2 size={9} className="animate-spin" aria-hidden />,
+  starting: <Loader2 size={9} className="animate-spin" aria-hidden />,
+  set_aside: <Moon size={9} aria-hidden />,
+};
+
+/** How `node` stands; `run`: what is known of its Run. */
+export function StateChip({ node, run }: { node: Pick<CanvasNode, "state" | "session">; run?: KnownRun }) {
+  const standing = standingOf(node, run);
   return (
     <span
       className={cn(
         "inline-flex h-4 shrink-0 items-center gap-1 rounded-full border px-1.5 text-2xs leading-none whitespace-nowrap",
-        STATE_TONE[state],
+        TONE[standing],
       )}
       data-testid="node-state"
-      data-state={state}
+      data-state={standing}
     >
-      {state === "starting" ? (
-        <Loader2 size={9} className="animate-spin" aria-hidden />
-      ) : (
-        <span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden />
-      )}
-      {STATE_LABEL[state]}
+      {ICON[standing] ?? <span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden />}
+      {standingLabel(node, run)}
     </span>
   );
 }
 
 export default function NodeHeader({
   node,
+  run,
   harness,
   actRefusal,
   driveRefusal,
@@ -55,12 +68,14 @@ export default function NodeHeader({
   tall = false,
 }: {
   node: CanvasNode;
-  /** `harness · model` of an Agent, `shell` of a Terminal. */
+  /** What is known of its Run. */
+  run?: KnownRun;
+  /** `harness · model · repo@branch`. */
   harness: string | null;
   /** Why the caller may not draw on the Canvas; `undefined` when it may. */
   actRefusal?: string;
   /**
-   * Why the caller may not run this node (it holds `actRefusal`, then a Terminal, a folder of
+   * Why the caller may not run this node (it holds `actRefusal`, then a folder of
    * one's choice): renaming, Terminate, Relaunch. The daemon guards its session with it.
    */
   driveRefusal?: string;
@@ -75,7 +90,9 @@ export default function NodeHeader({
   tall?: boolean;
 }) {
   const [renaming, setRenaming] = useState(false);
-  const Icon = node.kind === "agent" ? Bot : SquareTerminal;
+  const standing = standingOf(node, run);
+  // Nothing runs yet: what stops is a start, not a session.
+  const unstarted = standing === "waiting" || standing === "preparing";
   // Renaming and Terminate are the node's own: who may not run it does neither.
   const pilotRefusal = actRefusal ?? driveRefusal;
   const canAct = pilotRefusal === undefined;
@@ -87,7 +104,7 @@ export default function NodeHeader({
       )}
       data-testid="node-header"
     >
-      <Icon size={13} className="shrink-0 text-text-3" aria-label={node.kind === "agent" ? "Agent" : "Terminal"} />
+      <Bot size={13} className="shrink-0 text-text-3" aria-label="Agent" />
       {renaming ? (
         <span className="pdo-node-live w-40">
           <InlineEdit
@@ -108,7 +125,7 @@ export default function NodeHeader({
           {node.name}
         </span>
       )}
-      <StateChip state={node.state} />
+      <StateChip node={node} run={run} />
       {harness && <span className="truncate font-mono text-2xs text-text-3">{harness}</span>}
       <span className="ml-auto flex shrink-0 items-center gap-1">
         {extra}
@@ -123,7 +140,7 @@ export default function NodeHeader({
             onClick={onTerminate}
             data-testid="node-terminate"
           >
-            Terminate
+            {unstarted ? "Cancel" : "Terminate"}
           </Button>
         )}
         {node.state === "ended" && (

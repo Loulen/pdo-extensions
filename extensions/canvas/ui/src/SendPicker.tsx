@@ -104,7 +104,7 @@ export default function SendPicker({
           <Bot size={14} className="shrink-0 text-text-3" aria-hidden />
         )}
         <span className="min-w-0 truncate">{target.name}</span>
-        <StateChip state={target.state} />
+        <StateChip node={target} />
         <span className="ml-auto shrink-0 truncate pl-3 font-mono text-xs text-text-3">{target.canvas_name}</span>
       </button>
     );

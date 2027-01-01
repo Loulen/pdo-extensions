@@ -1,15 +1,16 @@
 //! The Nodes de canvas at the HTTP seam (CAN-5): posed not started, started
 //! by the core as Sessions hébergées in the right folder, terminated,
-//! relaunched, configured; refused on a full Cap; the named actions of
-//! `canvas/machine` for a Terminal and a folder of one's choice; their state
-//! followed from the core's events; what their session reads first.
+//! relaunched, configured; the named action of `canvas/machine` for a folder
+//! of one's choice; their state followed from the core's events; what their
+//! session reads first. Where the machine's folders are refused, how a node
+//! waits and is set aside: `session_runs.rs`.
 
 mod common;
 
 use std::sync::Arc;
 
 use common::{client, start, user, Client, FakeHost, Role, HOME};
-use pdo_extension_kit::axum::http::StatusCode;
+use pdo_extension_kit::axum::http::{Method, StatusCode};
 use pdo_extension_kit::serde_json::{json, Value};
 use pdo_extension_kit::{
     Actor, Extension, HostedFolder, HostedKind, HostedState, SessionKind, SessionLaunch, SessionRef,
@@ -28,7 +29,7 @@ fn id(node: &Value) -> String {
 }
 
 #[tokio::test]
-async fn a_node_is_posed_not_started_and_numbered_by_kind() {
+async fn a_node_is_posed_not_started_and_numbered() {
     let folder = tempfile::tempdir().unwrap();
     let (api, _) = client(folder.path());
     let canvas = api.canvas("Cockpit", None).await;
@@ -43,8 +44,9 @@ async fn a_node_is_posed_not_started_and_numbered_by_kind() {
     let second = pose(&api, &canvas, json!({ "kind": "agent", "model": "opus" })).await;
     assert_eq!(second["name"], "Agent 2");
     assert_eq!(second["config"]["model"], "opus");
-    let shell = pose(&api, &canvas, json!({ "kind": "terminal" })).await;
-    assert_eq!(shell["name"], "Terminal 1");
+    // The kind may be left out.
+    let third = pose(&api, &canvas, json!({})).await;
+    assert_eq!(third["name"], "Agent 3");
 
     let (status, list) = api
         .get(&format!("/ext/canvas/v1/canvases/{canvas}/nodes"))
@@ -56,15 +58,24 @@ async fn a_node_is_posed_not_started_and_numbered_by_kind() {
         .iter()
         .map(|n| n["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["Agent 1", "Agent 2", "Terminal 1"]);
+    assert_eq!(names, ["Agent 1", "Agent 2", "Agent 3"]);
 
-    let (status, invalid) = api
-        .post(
-            &format!("/ext/canvas/v1/canvases/{canvas}/nodes"),
-            json!({ "kind": "robot" }),
-        )
-        .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid}");
+    for (kind, why) in [
+        ("robot", "no node kind"),
+        ("terminal", "no longer opens a terminal"),
+    ] {
+        let (status, invalid) = api
+            .post(
+                &format!("/ext/canvas/v1/canvases/{canvas}/nodes"),
+                json!({ "kind": kind }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid}");
+        assert!(
+            invalid["message"].as_str().unwrap().contains(why),
+            "{invalid}"
+        );
+    }
     let (status, _) = api
         .post(
             "/ext/canvas/v1/canvases/nope/nodes",
@@ -96,13 +107,29 @@ async fn starting_opens_a_hosted_session_in_the_projects_repository() {
     assert!(started["session"]["id"]
         .as_str()
         .unwrap()
-        .starts_with("pdo-hosted-"));
+        .ends_with("-__session__-iter-1"));
+    assert!(started["session"]["run_id"].is_string());
+    assert_eq!(
+        started["place"],
+        json!({ "kind": "folder", "path": "/code/app" })
+    );
 
     let (actor, open) = host.opened().pop().unwrap();
     assert_eq!(actor, Actor::LocalOperator);
     assert_eq!(open.key, id(&node));
     assert_eq!(open.kind, HostedKind::Agent);
-    assert_eq!(open.folder, HostedFolder::ProjectRepo);
+    assert_eq!(open.folder, HostedFolder::Unset, "the core's default");
+    // People know it by its node and its canvas.
+    assert_eq!(open.title.as_deref(), Some("Infra"));
+    let origin = open.origin.unwrap();
+    assert_eq!(
+        (origin.kind.as_str(), origin.name.as_deref()),
+        ("Canvas", Some("Cockpit"))
+    );
+    assert_eq!(
+        origin.link.as_deref(),
+        Some(format!("#/ext/canvas/topbar/end/{canvas}").as_str())
+    );
     assert_eq!(open.project.as_deref(), Some("prj-1"));
     assert_eq!(open.config.harness.as_deref(), Some("claude"));
     assert_eq!(open.config.effort.as_deref(), Some("high"));
@@ -132,7 +159,7 @@ async fn without_a_repository_a_node_starts_in_the_home() {
     let loose = api.canvas("Scratchpad", None).await;
     let bare = api.canvas("Bare", Some("prj-bare")).await;
     for canvas in [loose, bare] {
-        let node = pose(&api, &canvas, json!({ "kind": "terminal" })).await;
+        let node = pose(&api, &canvas, json!({})).await;
         let (status, started) = api
             .post(
                 &format!("/ext/canvas/v1/nodes/{}/start", id(&node)),
@@ -141,67 +168,8 @@ async fn without_a_repository_a_node_starts_in_the_home() {
             .await;
         assert_eq!(status, StatusCode::OK, "{started}");
         assert_eq!(started["session"]["cwd"], HOME);
-        assert_eq!(host.opened().last().unwrap().1.kind, HostedKind::Shell);
+        assert_eq!(host.opened().last().unwrap().1.kind, HostedKind::Agent);
     }
-}
-
-#[tokio::test]
-async fn a_full_cap_refuses_at_once_and_the_node_stays_not_started() {
-    let folder = tempfile::tempdir().unwrap();
-    let (api, host) = client(folder.path());
-    host.cap(1);
-    let canvas = api.canvas("Cockpit", None).await;
-    let first = pose(&api, &canvas, json!({ "kind": "agent" })).await;
-    let second = pose(&api, &canvas, json!({ "kind": "agent" })).await;
-    api.post(
-        &format!("/ext/canvas/v1/nodes/{}/start", id(&first)),
-        json!({}),
-    )
-    .await;
-
-    let (status, refused) = api
-        .post(
-            &format!("/ext/canvas/v1/nodes/{}/start", id(&second)),
-            json!({}),
-        )
-        .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(refused["error"], "session_cap");
-    assert!(refused["message"]
-        .as_str()
-        .unwrap()
-        .contains("session cap reached (1/1"));
-    let (_, node) = api
-        .get(&format!("/ext/canvas/v1/nodes/{}", id(&second)))
-        .await;
-    assert_eq!(node["state"], "not_started");
-
-    // Terminated, the first frees its slot; relaunched, it takes it back.
-    let (status, ended) = api
-        .post(
-            &format!("/ext/canvas/v1/nodes/{}/terminate", id(&first)),
-            json!({}),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{ended}");
-    assert_eq!(ended["state"], "ended");
-    let (status, _) = api
-        .post(
-            &format!("/ext/canvas/v1/nodes/{}/start", id(&second)),
-            json!({}),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, refused) = api
-        .post(
-            &format!("/ext/canvas/v1/nodes/{}/relaunch", id(&first)),
-            json!({}),
-        )
-        .await;
-    assert_eq!(
-        (status, refused["error"].as_str()),
-        (StatusCode::CONFLICT, Some("session_cap"))
-    );
 }
 
 #[tokio::test]
@@ -279,23 +247,16 @@ async fn a_developer_starts_agents_in_the_default_folder_only() {
         .get(&format!("/ext/canvas/v1/canvases/{canvas}"))
         .await;
     assert_eq!(seen["rights"]["write"], true);
-    assert_eq!(seen["rights"]["open_terminal"], false);
     assert_eq!(seen["rights"]["choose_folder"], false);
     let (_, seen) = max_api
         .get(&format!("/ext/canvas/v1/canvases/{canvas}"))
         .await;
-    assert_eq!(seen["rights"]["open_terminal"], true);
     assert_eq!(seen["rights"]["choose_folder"], true);
 
     let nodes = format!("/ext/canvas/v1/canvases/{canvas}/nodes");
-    for body in [
-        json!({ "kind": "terminal" }),
-        json!({ "kind": "agent", "folder": "/etc" }),
-    ] {
-        let (status, refused) = dev_api.post(&nodes, body).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
-        assert_eq!(refused["error"], "operation_refused");
-    }
+    let (status, refused) = dev_api.post(&nodes, json!({ "folder": "/etc" })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert_eq!(refused["error"], "operation_refused");
     // A Developer's agent, in the default folder.
     let agent = pose(&dev_api, &canvas, json!({ "kind": "agent" })).await;
     let (status, started) = dev_api
@@ -318,24 +279,19 @@ async fn a_developer_starts_agents_in_the_default_folder_only() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(host.opened().len(), opened);
 
-    // A Maintainer's Terminal in a folder of their choice; a Developer may
+    // A Maintainer's node in a folder of their choice; a Developer may
     // neither start nor relaunch it.
-    let shell = pose(
-        &max_api,
-        &canvas,
-        json!({ "kind": "terminal", "folder": "/srv" }),
-    )
-    .await;
+    let ops = pose(&max_api, &canvas, json!({ "folder": "/srv" })).await;
     let (status, _) = dev_api
         .post(
-            &format!("/ext/canvas/v1/nodes/{}/start", id(&shell)),
+            &format!("/ext/canvas/v1/nodes/{}/start", id(&ops)),
             json!({}),
         )
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, started) = max_api
         .post(
-            &format!("/ext/canvas/v1/nodes/{}/start", id(&shell)),
+            &format!("/ext/canvas/v1/nodes/{}/start", id(&ops)),
             json!({}),
         )
         .await;
@@ -343,13 +299,13 @@ async fn a_developer_starts_agents_in_the_default_folder_only() {
     assert_eq!(started["session"]["cwd"], "/srv");
     max_api
         .post(
-            &format!("/ext/canvas/v1/nodes/{}/terminate", id(&shell)),
+            &format!("/ext/canvas/v1/nodes/{}/terminate", id(&ops)),
             json!({}),
         )
         .await;
     let (status, _) = dev_api
         .post(
-            &format!("/ext/canvas/v1/nodes/{}/relaunch", id(&shell)),
+            &format!("/ext/canvas/v1/nodes/{}/relaunch", id(&ops)),
             json!({}),
         )
         .await;
@@ -506,7 +462,7 @@ async fn a_nodes_session_knows_its_canvas_and_reads_how_to_see_it() {
         .unwrap();
     assert!(preamble.contains("« Infra agent »"), "{preamble}");
     assert!(preamble.contains("« Infra »"), "{preamble}");
-    assert!(preamble.contains(&format!("pdo ext canvas view {canvas}")));
+    assert!(preamble.contains(&format!("id `{canvas}`")), "{preamble}");
 
     assert!(extension
         .session_env(&launch("other", &id(&node)))
@@ -533,15 +489,24 @@ async fn the_agent_of_a_node_finds_its_own() {
     let session = started["session"]["id"].as_str().unwrap();
     let _ = host;
 
-    // An identity extension names the agent `<user>@<session>`.
-    let agent = Actor::Identified {
-        namespace: "iam".into(),
-        id: format!("u-1@{session}"),
-    };
-    let (status, mine) = api.as_actor(agent).get("/ext/canvas/v1/caller/node").await;
-    assert_eq!(status, StatusCode::OK, "{mine}");
-    assert_eq!(mine["id"], id(&node));
-    assert_eq!(mine["canvas_id"], canvas);
+    let run = started["session"]["run_id"].as_str().unwrap();
+
+    // The core names it by its Run; an identity extension, `<user>@<session>`.
+    for agent in [
+        Actor::Agent {
+            run_id: run.into(),
+            node_id: "__session__".into(),
+        },
+        Actor::Identified {
+            namespace: "iam".into(),
+            id: format!("u-1@{session}"),
+        },
+    ] {
+        let (status, mine) = api.as_actor(agent).get("/ext/canvas/v1/caller/node").await;
+        assert_eq!(status, StatusCode::OK, "{mine}");
+        assert_eq!(mine["id"], id(&node));
+        assert_eq!(mine["canvas_id"], canvas);
+    }
     let (status, _) = api.get("/ext/canvas/v1/caller/node").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
@@ -615,8 +580,8 @@ async fn save(api: &Client, canvas: &str, elements: Vec<Value>) {
     assert_eq!(status, StatusCode::OK, "{saved}");
 }
 
-async fn started(api: &Client, canvas: &str, kind: &str) -> Value {
-    let node = pose(api, canvas, json!({ "kind": kind })).await;
+async fn started(api: &Client, canvas: &str) -> Value {
+    let node = pose(api, canvas, json!({})).await;
     let (status, node) = api
         .post(
             &format!("/ext/canvas/v1/nodes/{}/start", id(&node)),
@@ -628,12 +593,18 @@ async fn started(api: &Client, canvas: &str, kind: &str) -> Value {
 }
 
 #[tokio::test]
-async fn deleting_the_element_of_a_node_terminates_it_and_restoring_brings_it_back_ended() {
+async fn deleting_the_element_of_a_node_ends_and_forgets_it_and_an_undo_brings_it_back_not_started()
+{
     let folder = tempfile::tempdir().unwrap();
     let (api, host) = client(folder.path());
     let canvas = api.canvas("Cockpit", None).await;
-    let node = started(&api, &canvas, "agent").await;
+    let node = started(&api, &canvas).await;
     let uri = format!("/ext/canvas/v1/nodes/{}", id(&node));
+    api.patch(
+        &uri,
+        json!({ "name": "Infra", "prompt": "Check the drift" }),
+    )
+    .await;
     save(&api, &canvas, vec![node_element("e1", &node, 1, false)]).await;
 
     // A copy of its Element still shows it: the session goes on.
@@ -642,30 +613,71 @@ async fn deleting_the_element_of_a_node_terminates_it_and_restoring_brings_it_ba
     let (_, kept) = api.get(&uri).await;
     assert_eq!(kept["state"], "running");
 
-    // Its last Element deleted: terminated, by who deleted it.
+    // Its last Element deleted: its session is ended, and its record goes,
+    // with the images sent to it.
+    let png = b"\x89PNG\r\n\x1a\n".to_vec();
+    api.send(Method::POST, &format!("{uri}/send"), None, png)
+        .await;
+    let sends = folder.path().join("sends").join(id(&node));
+    assert!(sends.is_dir());
     host.clear();
     save(&api, &canvas, vec![node_element("e1", &node, 2, true)]).await;
-    let (_, ended) = api.get(&uri).await;
-    assert_eq!(ended["state"], "ended");
-    assert_eq!(ended["session"]["end_reason"], "terminated");
+    assert!(host.session(&id(&node)).is_none());
+    assert_eq!(host.forgotten(), [id(&node)]);
+    assert!(!sends.exists());
     assert!(host.published_names().contains(&"node_changed".to_string()));
 
-    // Undone (Ctrl+Z): the Element is back, the node ended, relaunchable.
+    // Undone (Ctrl+Z): the Element is back, the node not started, as it was
+    // configured; it starts anew.
     save(&api, &canvas, vec![node_element("e1", &node, 3, false)]).await;
     let (_, back) = api.get(&uri).await;
-    assert_eq!(back["state"], "ended");
-    let (status, relaunched) = api.post(&format!("{uri}/relaunch"), json!({})).await;
-    assert_eq!(status, StatusCode::OK, "{relaunched}");
-    assert_eq!(relaunched["state"], "running");
+    assert_eq!(back["state"], "not_started");
+    assert_eq!(back["name"], "Infra");
+    assert_eq!(back["config"]["prompt"], "Check the drift");
+    let (status, started) = api.post(&format!("{uri}/start"), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    assert_eq!(started["state"], "running");
 
-    // A node not started, deleted: nothing to terminate.
-    let idle = pose(&api, &canvas, json!({ "kind": "agent" })).await;
+    // An ended node, deleted: its record goes too.
+    api.post(&format!("{uri}/terminate"), json!({})).await;
+    save(&api, &canvas, vec![node_element("e1", &node, 4, true)]).await;
+    assert!(host.session(&id(&node)).is_none());
+
+    // A node not started, deleted: nothing to end.
+    let idle = pose(&api, &canvas, json!({})).await;
     save(&api, &canvas, vec![node_element("e3", &idle, 1, false)]).await;
     save(&api, &canvas, vec![node_element("e3", &idle, 2, true)]).await;
-    let (_, idle) = api
-        .get(&format!("/ext/canvas/v1/nodes/{}", id(&idle)))
-        .await;
-    assert_eq!(idle["state"], "not_started");
+    assert_eq!(host.forgotten().len(), 2);
+}
+
+#[tokio::test]
+async fn purging_a_canvas_forgets_the_sessions_of_its_nodes() {
+    let folder = tempfile::tempdir().unwrap();
+    let (api, host) = client(folder.path());
+    let canvas = api.canvas("Cockpit", None).await;
+    let other = api.canvas("Other", None).await;
+    let first = started(&api, &canvas).await;
+    let second = started(&api, &canvas).await;
+    pose(&api, &canvas, json!({})).await;
+    let elsewhere = started(&api, &other).await;
+    let uri = format!("/ext/canvas/v1/canvases/{canvas}");
+    api.post(&format!("{uri}/trash"), json!({})).await;
+    assert!(
+        host.forgotten().is_empty(),
+        "in the Trash, they may still come back"
+    );
+
+    // What the core will not forget keeps the Canvas.
+    host.refuse_forgetting(true);
+    let (status, refused) = api.delete(&uri).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert_eq!(api.names("/ext/canvas/v1/trash").await, ["Cockpit"]);
+
+    host.refuse_forgetting(false);
+    let (status, _) = api.delete(&uri).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(host.forgotten(), [id(&first), id(&second)]);
+    assert!(host.session(&id(&elsewhere)).is_some());
 }
 
 #[tokio::test]
@@ -674,7 +686,7 @@ async fn an_element_deleted_on_another_canvas_ends_no_node_of_this_one() {
     let (api, _) = client(folder.path());
     let cockpit = api.canvas("Cockpit", None).await;
     let other = api.canvas("Other", None).await;
-    let node = started(&api, &cockpit, "terminal").await;
+    let node = started(&api, &cockpit).await;
     save(&api, &other, vec![node_element("e1", &node, 1, false)]).await;
     save(&api, &other, vec![node_element("e1", &node, 2, true)]).await;
     let (_, kept) = api
@@ -688,12 +700,12 @@ async fn trashing_a_canvas_terminates_its_active_nodes_and_restoring_brings_them
     let folder = tempfile::tempdir().unwrap();
     let (api, _) = client(folder.path());
     let canvas = api.canvas("Cockpit", None).await;
-    let agent = started(&api, &canvas, "agent").await;
-    let shell = started(&api, &canvas, "terminal").await;
+    let agent = started(&api, &canvas).await;
+    let second = started(&api, &canvas).await;
     let idle = pose(&api, &canvas, json!({ "kind": "agent" })).await;
     // A running node of another Canvas goes on.
     let other = api.canvas("Other", None).await;
-    let elsewhere = started(&api, &other, "agent").await;
+    let elsewhere = started(&api, &other).await;
 
     let (status, trashed) = api
         .post(
@@ -704,7 +716,7 @@ async fn trashing_a_canvas_terminates_its_active_nodes_and_restoring_brings_them
     assert_eq!(status, StatusCode::OK, "{trashed}");
     assert_eq!(trashed["nodes"]["active"], 0);
     let state = |node: Value| node["state"].as_str().unwrap().to_string();
-    for node in [&agent, &shell] {
+    for node in [&agent, &second] {
         let (_, node) = api.get(&format!("/ext/canvas/v1/nodes/{}", id(node))).await;
         assert_eq!(state(node), "ended");
     }
@@ -786,22 +798,17 @@ async fn a_copy_is_a_new_node_not_started_of_the_same_configuration() {
     assert_eq!(status, StatusCode::CREATED, "{again}");
     assert_eq!(again["name"], "Infra (copy) (copy)");
 
-    // A Developer copies an Agent of the default folder, not a Terminal nor
-    // a folder of someone's choice.
+    // A Developer copies a node of the default folder, not one in a folder of
+    // someone's choice.
     let dev = user("dana");
     host.member(&dev, "prj-1", Role::Developer);
     let dev = api.as_actor(dev);
     let plain = pose(&api, &canvas, json!({ "kind": "agent" })).await;
-    let shell = pose(&api, &canvas, json!({ "kind": "terminal" })).await;
     let copy_of = |node: &Value| format!("/ext/canvas/v1/nodes/{}/copy", id(node));
     let (status, _) = dev
         .post(&copy_of(&plain), json!({ "canvas_id": canvas }))
         .await;
     assert_eq!(status, StatusCode::CREATED);
-    let (status, _) = dev
-        .post(&copy_of(&shell), json!({ "canvas_id": canvas }))
-        .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _) = dev
         .post(&copy_of(&node), json!({ "canvas_id": canvas }))
         .await;
@@ -825,13 +832,13 @@ async fn only_deleting_a_shown_element_ends_a_node_not_changing_one_deleted_alre
     let folder = tempfile::tempdir().unwrap();
     let (api, _) = client(folder.path());
     let canvas = api.canvas("Cockpit", None).await;
-    let node = started(&api, &canvas, "agent").await;
+    let node = started(&api, &canvas).await;
     let uri = format!("/ext/canvas/v1/nodes/{}", id(&node));
     save(&api, &canvas, vec![node_element("e1", &node, 1, false)]).await;
     save(&api, &canvas, vec![node_element("e1", &node, 2, true)]).await;
-    // Relaunched from the CLI, its Element still deleted: a later change of
-    // that Element (an index fixed) ends nothing.
-    let (status, _) = api.post(&format!("{uri}/relaunch"), json!({})).await;
+    // Started again from the CLI, its Element still deleted: a later change
+    // of that Element (an index fixed) ends nothing.
+    let (status, _) = api.post(&format!("{uri}/start"), json!({})).await;
     assert_eq!(status, StatusCode::OK);
     save(&api, &canvas, vec![node_element("e1", &node, 3, true)]).await;
     let (_, kept) = api.get(&uri).await;
@@ -843,7 +850,7 @@ async fn a_node_the_core_will_not_end_keeps_its_canvas_out_of_the_trash() {
     let folder = tempfile::tempdir().unwrap();
     let (api, host) = client(folder.path());
     let canvas = api.canvas("Cockpit", None).await;
-    let node = started(&api, &canvas, "agent").await;
+    let node = started(&api, &canvas).await;
     host.refuse_termination(true);
     let (status, refused) = api
         .post(
