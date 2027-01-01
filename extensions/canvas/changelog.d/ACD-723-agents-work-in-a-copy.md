@@ -2,7 +2,7 @@
 level: minor
 ---
 
-- **Breaking: an agent of a Canvas is now a Run of PDO**, and needs a PDO that serves the Extension API 1.17. It goes to
+- **Breaking: an agent of a Canvas is now a Run of PDO**, and needs a PDO that serves the Extension API 1.18. It goes to
   the Runner a Run would go to; with no free place it waits, says its place in the line, can be cancelled, and starts by
   itself. It is still hidden from the list of Runs by default.
 - **It works in its own copy of a repository**, where the instance lets no folder of its machine be chosen: its form asks

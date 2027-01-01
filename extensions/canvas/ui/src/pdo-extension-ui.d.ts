@@ -1,7 +1,7 @@
 // The types of the core's shared module `@pdo/extension-ui` (ADR-0081, amendment
 // #32; shared design system, ADR-0091), copied from
 // `frontend/public/shared/pdo-extension-ui.d.ts` at the core pinned in the root
-// Cargo.toml (contract 1.17). The bundle never embeds it: the core's import
+// Cargo.toml (contract 1.18). The bundle never embeds it: the core's import
 // map resolves it to the front's module (vite.config.ts, `external`); under
 // Vitest, it is the double of src/test/extensionUi.tsx.
 declare module "@pdo/extension-ui" {
@@ -894,7 +894,9 @@ declare module "@pdo/extension-ui" {
    *  Poste); `error.status` is `403` when the Actor may not read it, `404` when
    *  there is no such session (or it was forgotten). Each gesture is the
    *  Opération its extension's would be (`session` × `terminate`, `relaunch`,
-   *  `configure`) and rejects with the refusal. Since 0.19. */
+   *  `configure`) and rejects with the refusal. A session an earlier version
+   *  opened takes another id when it is relaunched: the hook and the bricks follow
+   *  it, and `session.id` is its id then. Since 0.19. */
   export function useHostedSession(session: string): {
     session: (HostedSession & { driving: Actor | null }) | null;
     live: HostedLiveArtifact[];
@@ -913,7 +915,7 @@ declare module "@pdo/extension-ui" {
   export function SessionHeader(props: { session: string; name?: string; context?: ReactNode; actions?: ReactNode }): ReactNode;
 
   /** Its gestures: the host's buttons first (`children`: « Full screen »…), then Terminate while
-   *  it lives, Relaunch once ended; a refusal shows under them and in a toast. */
+   *  it lives, Relaunch once ended (not a shell, which none opens any more); a refusal shows under them and in a toast. */
   export function SessionActions(props: { session: string; children?: ReactNode }): ReactNode;
 
   /** « Waiting for you » and what its agent asked, while it waits; « Waiting for a
